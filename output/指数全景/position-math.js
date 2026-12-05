@@ -1,0 +1,259 @@
+/*
+ * 指数全景 · 位置全景数学模块 PanoPositionMath
+ * 普通 script（window.PanoPositionMath）与 CommonJS（module.exports = {build, deriveRatio}）双用，无依赖。
+ * 只读输入，不修改原 series。
+ *
+ * 口径：
+ * - 输入 series.d 为 ISO 日期（升序），各字段数组与 d 按索引对齐；非有限数一律视为无观测。
+ * - build 先截取 anchor（为空取 d 的最后日期）往前 10 个日历年的历史（两端含；2-29 回退到非闰年取 2-28），
+ *   再只用截取后的数据计算 3/5 年滚动历史分位。
+ * - 分位 = 窗口内有效观测中 <= 当日值的个数 / 窗口有效观测数 * 100，含观测日本身，保留 1 位小数。
+ *   窗口为 [t - 365.25*年, t] 天；窗口内至少 20 个有效观测，且首末有效观测相隔 >= 45 天才给值。
+ *   只在该字段当日有真实观测时给值，不前填。
+ * - 用 Fenwick 树配合双指针滑窗，每种窗口宽度对整列排序一次，复杂度 O(n log n)。
+ */
+(function (root, factory) {
+  'use strict';
+  var api = factory();
+  if (typeof module === 'object' && module && module.exports) {
+    module.exports = api;
+  }
+  if (root) {
+    root.PanoPositionMath = api;
+  }
+})(typeof window !== 'undefined' ? window : null, function () {
+  'use strict';
+
+  var METRIC_KEYS = ['price', 'pe', 'eps', 'amt', 'mcap', 'turn', 'profitExp'];
+  // [xKey, yKey]
+  var PAIRS = [['pe', 'amt'], ['pe', 'turn'], ['pe', 'price'], ['amt', 'turn']];
+  var HISTORY_YEARS = 10;
+  var DAYS_PER_YEAR = 365.25;
+  var MIN_POINTS = 20;
+  var MIN_SPAN_DAYS = 45;
+  var DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+  function num(v) {
+    return typeof v === 'number' && isFinite(v) ? v : null;
+  }
+
+  function isLeap(y) {
+    return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  }
+
+  function daysInMonth(y, m) {
+    return [31, isLeap(y) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
+  }
+
+  // 'YYYY-MM-DD' -> {y,m,d}；格式或日历非法返回 null
+  function parseDate(s) {
+    if (typeof s !== 'string') return null;
+    var m = DATE_RE.exec(s);
+    if (!m) return null;
+    var y = +m[1], mo = +m[2], d = +m[3];
+    if (y < 1000 || mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo)) return null;
+    return { y: y, m: mo, d: d };
+  }
+
+  // 自 1970-01-01 起的天数（UTC，无时区漂移）
+  function dayNumberOf(p) {
+    return Math.round(Date.UTC(p.y, p.m - 1, p.d) / 86400000);
+  }
+
+  function dayNumber(iso) {
+    var p = parseDate(iso);
+    return p ? dayNumberOf(p) : null;
+  }
+
+  // 日历年回退：2024-02-29 回退 10 年 -> 2014-02-28
+  function minusYearsDay(p, years) {
+    var y = p.y - years;
+    return dayNumberOf({ y: y, m: p.m, d: Math.min(p.d, daysInMonth(y, p.m)) });
+  }
+
+  function fieldArray(series, key) {
+    return series && Array.isArray(series[key]) ? series[key] : [];
+  }
+
+  /**
+   * 价格/PE：与 series.d 对齐。只用同日正收盘点位与非零有限 PE；负 PE 保留（结果为负），
+   * 比值溢出为无穷时记 null，其他情况 null。
+   */
+  function deriveRatio(series) {
+    var d = series && Array.isArray(series.d) ? series.d : [];
+    var price = fieldArray(series, 'price');
+    var pe = fieldArray(series, 'pe');
+    var out = new Array(d.length);
+    for (var i = 0; i < d.length; i++) {
+      var p = num(price[i]);
+      var e = num(pe[i]);
+      var r = null;
+      if (p !== null && p > 0 && e !== null && e !== 0) {
+        r = p / e;
+        if (!isFinite(r)) r = null;
+      }
+      out[i] = r;
+    }
+    return out;
+  }
+
+  // 已排序数组中 v 的位置（v 必在其中）
+  function indexOfSorted(arr, v) {
+    var lo = 0, hi = arr.length - 1;
+    while (lo < hi) {
+      var mid = (lo + hi) >> 1;
+      if (arr[mid] < v) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+  }
+
+  /**
+   * 滚动历史分位。days 为升序天数，values 与之对齐（null = 无观测）。
+   * 返回与 values 对齐的数组，无观测或样本不足处为 null。
+   */
+  function rollingPercentile(days, values, years) {
+    var n = values.length;
+    var out = new Array(n);
+    var i;
+    for (i = 0; i < n; i++) out[i] = null;
+
+    var obsPos = [], obsDay = [], obsVal = [];
+    for (i = 0; i < n; i++) {
+      if (values[i] !== null) {
+        obsPos.push(i);
+        obsDay.push(days[i]);
+        obsVal.push(values[i]);
+      }
+    }
+    var m = obsVal.length;
+    if (m < MIN_POINTS) return out;
+
+    // 坐标压缩：整列只排序一次
+    var sorted = obsVal.slice().sort(function (a, b) { return a - b; });
+    var uniq = [];
+    for (i = 0; i < m; i++) {
+      if (i === 0 || sorted[i] !== sorted[i - 1]) uniq.push(sorted[i]);
+    }
+    var size = uniq.length;
+    var rank = new Int32Array(m);
+    for (i = 0; i < m; i++) rank[i] = indexOfSorted(uniq, obsVal[i]) + 1;
+
+    var tree = new Int32Array(size + 1);
+    function add(r, delta) {
+      for (; r <= size; r += r & -r) tree[r] += delta;
+    }
+    function countUpTo(r) {
+      var s = 0;
+      for (; r > 0; r -= r & -r) s += tree[r];
+      return s;
+    }
+
+    var width = DAYS_PER_YEAR * years;
+    var left = 0;
+    for (var j = 0; j < m; j++) {
+      add(rank[j], 1);
+      while (obsDay[j] - obsDay[left] > width) {
+        add(rank[left], -1);
+        left++;
+      }
+      var count = j - left + 1;
+      if (count >= MIN_POINTS && obsDay[j] - obsDay[left] >= MIN_SPAN_DAYS) {
+        out[obsPos[j]] = Math.round(countUpTo(rank[j]) * 1000 / count) / 10;
+      }
+    }
+    return out;
+  }
+
+  function emptyResult() {
+    var metrics = {};
+    METRIC_KEYS.forEach(function (key) {
+      metrics[key] = { values: [], p3: [], p5: [], latestIndex: -1 };
+    });
+    return {
+      dates: [],
+      metrics: metrics,
+      quadrants: PAIRS.map(function (pair) { return { xKey: pair[0], yKey: pair[1], points: [] }; })
+    };
+  }
+
+  /**
+   * build(series, anchor)
+   * anchor：'YYYY-MM-DD'；null/undefined/'' 时取数据最后日期；其他非法值抛 RangeError。
+   * 返回 {dates, metrics:{[key]:{values,p3,p5,latestIndex}}, quadrants:[{xKey,yKey,points}]}。
+   * latestIndex 是该字段截取区间内最后一个真实观测在 dates 中的位置，没有观测为 -1；
+   * 当前分位读 p3/p5[latestIndex]，日期读 dates[latestIndex]（可能早于 dates 末日）。
+   * quadrants 点为 [xPct, yPct, date, xRaw, yRaw]，取两字段同一天都有 3 年分位的日期，按日期升序。
+   */
+  function build(series, anchor) {
+    var d = series && Array.isArray(series.d) ? series.d : [];
+
+    // 合法日期的行；输入应已升序，若不是则按日期稳定排序
+    var rows = [];
+    var ascending = true;
+    for (var i = 0; i < d.length; i++) {
+      var dn = dayNumber(d[i]);
+      if (dn === null) continue;
+      if (rows.length && dn < rows[rows.length - 1].day) ascending = false;
+      rows.push({ idx: i, day: dn });
+    }
+    if (!ascending) {
+      rows.sort(function (a, b) { return a.day - b.day || a.idx - b.idx; });
+    }
+
+    var anchorParts;
+    if (anchor === undefined || anchor === null || anchor === '') {
+      if (!rows.length) return emptyResult();
+      anchorParts = parseDate(d[rows[rows.length - 1].idx]);
+    } else {
+      anchorParts = parseDate(anchor);
+      if (!anchorParts) throw new RangeError('anchor 需为有效 ISO 日期 YYYY-MM-DD：' + String(anchor));
+    }
+    var endDay = dayNumberOf(anchorParts);
+    var startDay = minusYearsDay(anchorParts, HISTORY_YEARS);
+
+    var sel = [], days = [], dates = [];
+    for (var k = 0; k < rows.length; k++) {
+      var r = rows[k];
+      if (r.day >= startDay && r.day <= endDay) {
+        sel.push(r.idx);
+        days.push(r.day);
+        dates.push(d[r.idx]);
+      }
+    }
+    if (!sel.length) return emptyResult();
+
+    var ratio = deriveRatio(series);
+    var metrics = {};
+    METRIC_KEYS.forEach(function (key) {
+      var src = key === 'profitExp' ? ratio : fieldArray(series, key);
+      var values = new Array(sel.length);
+      var latestIndex = -1;
+      for (var t = 0; t < sel.length; t++) {
+        values[t] = num(src[sel[t]]);
+        if (key === 'price' && values[t] <= 0) values[t] = null;
+        if (values[t] !== null) latestIndex = t;
+      }
+      metrics[key] = {
+        values: values,
+        p3: rollingPercentile(days, values, 3),
+        p5: rollingPercentile(days, values, 5),
+        latestIndex: latestIndex
+      };
+    });
+
+    var quadrants = PAIRS.map(function (pair) {
+      var x = metrics[pair[0]], y = metrics[pair[1]];
+      var points = [];
+      for (var t = 0; t < dates.length; t++) {
+        if (x.p3[t] !== null && y.p3[t] !== null) {
+          points.push([x.p3[t], y.p3[t], dates[t], x.values[t], y.values[t]]);
+        }
+      }
+      return { xKey: pair[0], yKey: pair[1], points: points };
+    });
+
+    return { dates: dates, metrics: metrics, quadrants: quadrants };
+  }
+
+  return { build: build, deriveRatio: deriveRatio };
+});

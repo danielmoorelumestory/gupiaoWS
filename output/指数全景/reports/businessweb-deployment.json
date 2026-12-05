@@ -1,0 +1,21 @@
+{
+  "updatedAt": "2026-11-16T09:10:27.353327+00:00",
+  "repository": "danielmoorelumestory/BusinessWeb",
+  "sourcePath": "/Users/train/work/gupiaoWS/BusinessWeb/tools/index-panorama",
+  "publicPath": "/index-panorama/",
+  "url": "https://businessweb-c0u.pages.dev/index-panorama/",
+  "commits": [
+    "ee75f98b",
+    "cc85bef6"
+  ],
+  "deployment": "Cloudflare Pages initial integration successful, Chrome live navigation and 399006 EPS verified",
+  "schedule": "30 12 * * 1-5 UTC = 工作日北京时间20:30",
+  "firstRun": "43836609715 failed before data refresh: ubuntu26 unsupported by Playwright1.55; fixed to ubuntu24",
+  "verificationRun": 43836962908,
+  "verificationStatus": "success with fallback: runner exit 10",
+  "localAutomation": "disabled; remote workflow replaces it",
+  "dataCommit": "0c3106fc96c45c26d062cead8cd6293cd86ef1f6",
+  "liveAsOf": "2026-11-16",
+  "bundleSha256": "b85416b574443e4b93c53217e463bdb660cda6992d38270956eec1e479782ed1",
+  "fallback": "supplemental HSTECH monthly PE/DY xlsx; selected domestic fields unaffected"
+}

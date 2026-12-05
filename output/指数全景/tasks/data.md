@@ -1,0 +1,4 @@
+实现任务：指数全景独立真实数据层和更新脚本。用户明确要求多个真实 Claude 并行实现，Codex manager二次审查。项目 /Users/train/orca/workspaces/gupiaoWS/batfish，无.codegraph。
+先完整读取 /Users/train/orca/workspaces/gupiaoWS/batfish/output/指数全景/CONTRACT.md，特别是数据调查和API起始日伪行问题。只拥有fetch_data.py/requirements.txt/.gitignore/data//data-bundle.js/tests/test_fetch.py/README.md/reports/data.md。不改前端/数学文件/CONTRACT，不Git提交推送发布，不启动下属，不改其他研究数据。
+做真实可更新的离线数据bundle，目标覆盖四大盘+核心宽基+宽基谱系+行业主题+跨境至少16只，数据可得不足需清楚说明。优先中证官方行情与PE、腾讯证券收盘点位；复用只读历史缓存并补新，按可靠交易日清除CSI接口插入起始日的假行，科创50起始不得早于真实基日/可得首日。中证比腾讯滞后约2天，各字段保留实际日期，不能硬说最新同日。近期官方indicator.xls有PE1/PE2/股息率1/2，选清楚口径并避免与peg长历史跨口径拼接；PB等确实拿不到为null，并在README和报告列缺口。可在本目录建局部venv安装requests/xlrd等最小依赖，别改全局环境。乐咕403/401和参考站登录均不绕过，不收费/不借凭据。
+脚本需超时、适度并发、失败保留已有可用文件、按日期去重排序、原子写bundle、明确来源单位和生成时间。对请求异常/空数/起始日伪行/单位转换/日期去重写有意义的标准库unittest测试。真实跑采数产生window.PANO_DATA，前端不需要联网便可用，12个字段数组与日期等长。README给本地双击/HTTP预览、数据刷新、CSV补充的操作与来源说明。把命令退出码、各指数实际覆盖和限制记reports/data.md，再按Orca preamble报告。其他模块未落盘不阻塞；如数据口径契约疑问问manager。

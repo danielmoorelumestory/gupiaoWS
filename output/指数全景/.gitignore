@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+data/.tmp_*
+.tmp_*
+data/last_run.log
+# 无人值守刷新 runner 的工作现场/备份/锁（不入库）
+data/refresh-work/
+data/refresh-backups/
+data/.refresh-runner.lock/
+# 可重下的大 raw（远端用 actions/cache；入库清单见 python refresh_runner.py --print-commit-paths）
+data/providers/domestic_raw/*
+!data/providers/domestic_raw/accum_*.json
+data/providers/supplemental_raw/shiller/

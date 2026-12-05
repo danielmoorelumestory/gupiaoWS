@@ -1,0 +1,12 @@
+{
+  "id": "d20cb7b5-863a-4f9a-8a96-899fd4b8c8c5",
+  "name": "指数全景工作日数据更新",
+  "enabled": true,
+  "timezone": "Asia/Yerevan",
+  "rrule": "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=16;BYMINUTE=30",
+  "workspaceId": "39715600-6b46-4d40-8bde-543b74135552::/Users/train/orca/workspaces/gupiaoWS/batfish",
+  "agentId": "claude",
+  "nextRunAt": 1794832200000,
+  "nextRunBeijing": "2026-11-16T20:30:00+08:00",
+  "requestedSchedule": "北京时间周一至周五20:30（主机Asia/Yerevan 16:30）"
+}

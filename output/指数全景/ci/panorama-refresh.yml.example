@@ -1,0 +1,109 @@
+# 指数全景工作日定时刷新 —— GitHub Actions 模板（未启用）
+#
+# 用法：由集成方复制到目标仓库 .github/workflows/panorama-refresh.yml，并把下面两个路径改成目标仓库布局：
+#   APP_DIR    ：本应用（含 refresh_runner.py、fetch_data.py、providers/、data/）在仓库中的相对路径
+#   BUNDLE_OUT ：前端实际读取的 data-bundle.js 路径（与 APP_DIR 内为同一份时留空）
+# 例：BusinessWeb 布局 APP_DIR=tools/index-panorama、BUNDLE_OUT=public/index-panorama/data-bundle.js。
+#
+# 北京时间周一至周五 20:30 = UTC 12:30（cron 用 UTC；GitHub 定时可能延迟数分钟到数十分钟）。
+name: panorama-refresh
+
+on:
+  schedule:
+    - cron: "30 12 * * 1-5"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write          # 仅用于把验证通过的数据文件提交回本仓库
+
+concurrency:
+  group: panorama-refresh
+  cancel-in-progress: false  # 不打断正在发布的一次；后到的排队
+
+env:
+  APP_DIR: output/指数全景      # ← 集成方改为目标仓库路径
+  BUNDLE_OUT: ""               # ← 例 public/index-panorama/data-bundle.js；空 = 不额外发布
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4     # 仅 reports/manager_audit.py 复算用
+        with:
+          node-version: "20"
+
+      - name: 安装依赖（xlrd、playwright + Chromium）
+        run: |
+          python -m pip install --disable-pip-version-check -r "$APP_DIR/requirements-ci.txt"
+          python -m playwright install --with-deps chromium
+
+      # 可重下的大 raw 不入库，用 cache 跨次保留“上一份有效响应”；未命中时 provider 在线重下，
+      # 某接口失败而无旧 raw 时，provider 门禁会让该 provider 整体沿用已入库的旧 json（部分成功）。
+      - name: 恢复 raw 缓存
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.APP_DIR }}/data/providers/domestic_raw
+            ${{ env.APP_DIR }}/data/providers/supplemental_raw/shiller
+          key: panorama-raw-${{ github.run_id }}
+          restore-keys: panorama-raw-
+
+      - name: 刷新前回归测试（不联网）
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          python -m unittest discover -s tests -p 'test_*.py'
+          node --test tests/*.cjs
+
+      - name: 刷新（staging → 门禁 → 原子发布）
+        id: refresh
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          set +e
+          args="--mode online"
+          if [ -n "$BUNDLE_OUT" ]; then args="$args --bundle-out $GITHUB_WORKSPACE/$BUNDLE_OUT"; fi
+          python refresh_runner.py $args
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          cat reports/refresh/last-refresh.md >> "$GITHUB_STEP_SUMMARY" || true
+          # 0 成功 / 10 部分成功（已发布）/ 20 失败（未发布）/ 3 锁占用
+          if [ "$code" != "0" ] && [ "$code" != "10" ] && [ "$code" != "20" ]; then exit "$code"; fi
+
+      - name: 提交白名单内的应用数据（不含日志/大 raw/工作现场）
+        if: always() && steps.refresh.outputs.code != ''
+        run: |
+          git config user.name  "panorama-refresh-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          ( cd "$APP_DIR" && python refresh_runner.py --print-commit-paths ) | sed "s#^#$APP_DIR/#" > /tmp/commit-paths.txt
+          if [ -n "$BUNDLE_OUT" ] && [ -f "$BUNDLE_OUT" ]; then echo "$BUNDLE_OUT" >> /tmp/commit-paths.txt; fi
+          xargs -d '\n' git add -- < /tmp/commit-paths.txt
+          if git diff --cached --quiet; then echo "无变化"; exit 0; fi
+          status=$(python -c "import json;print(json.load(open('$APP_DIR/reports/refresh/last-refresh.json'))['status'])")
+          asof=$(python -c "import json;print(json.load(open('$APP_DIR/reports/refresh/last-refresh.json')).get('dataAsOf'))")
+          git commit -m "data(panorama): 刷新 ${asof} [${status}]"
+          git pull --rebase --autostash
+          git push
+
+      - name: 失败现场（只传日志与报告）
+        if: steps.refresh.outputs.code == '20' || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: panorama-refresh-logs-${{ github.run_id }}
+          path: |
+            ${{ env.APP_DIR }}/data/refresh-work/*/*.log
+            ${{ env.APP_DIR }}/reports/refresh/
+          retention-days: 14
+
+      - name: 失败则标红
+        if: steps.refresh.outputs.code == '20'
+        run: |
+          echo "刷新失败，生产数据未改动；见 reports/refresh/last-refresh.md" && exit 1

@@ -1,0 +1,4 @@
+实现任务：指数全景首页、应用壳与导航。用户明确要求多个真实 Claude 并行实现，Codex manager 二次审查。项目 /Users/train/orca/workspaces/gupiaoWS/batfish，无.codegraph，所有新实现只写 output/指数全景/ 下授权文件。
+先完整读取 /Users/train/orca/workspaces/gupiaoWS/batfish/output/指数全景/CONTRACT.md，它是冻结共享契约。只拥有 index.html/styles.css/app.js/home.js/reports/home.md，不修改另一worker文件，不改CONTRACT.md。其他研究和未提交改动只读；不Git提交/推送/发布，不启动下属，不自行换框架。
+你负责把可用产品完整做好：分类搜索收藏、全景榜排序、四大盘卡片、分组涨跌、跨境对照、多指数共同起点叠加、相关性矩阵、全部跳转详情、hash路由前进后退、CSV导入校验与当前指数CSV导出、窄屏与键盘状态。样式专业清爽深蓝白灰、信息密度合适。数学调用PanoMath，详情调用PanoDetail，遵守CONTRACT接口。相应模块暂未落盘不阻塞你的实现，使用契约联调。缺数据明确空态，不假造金融值。
+ECharts本地assets已准备。最终零前端构建依赖，双击HTML可离线运行。你可读/tmp/lishenqi-panorama.js参考功能但不得整段复制源码或调用参考站受限接口。不要使用另一worker的Orca页面；manager统一做浏览器集成验收。先做静态检查与必要的CSV/路由验证，把实际命令及未测内容写reports/home.md，按Orca preamble报告。任何非零验证应修好，确实无法修复如实failed/partial，不把worker_done当整项目完成。
