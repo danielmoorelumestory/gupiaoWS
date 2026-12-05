@@ -255,5 +255,71 @@
     return { dates: dates, metrics: metrics, quadrants: quadrants };
   }
 
-  return { build: build, deriveRatio: deriveRatio };
+  // ---- 视图状态纯函数：总时段区间、裁剪、高亮段状态、存储校验 ----
+  var MAX_SEGMENTS = 6;
+  // 总时段预设天数，0 = 全部
+  var SPANS = [30, 91, 183, 365, 1096, 1826, 0];
+
+  function pad2(n) {
+    return n < 10 ? '0' + n : String(n);
+  }
+
+  function isoOfDay(dn) {
+    var t = new Date(dn * 86400000);
+    return t.getUTCFullYear() + '-' + pad2(t.getUTCMonth() + 1) + '-' + pad2(t.getUTCDate());
+  }
+
+  /** 预设总时段：0 -> 两端 null；否则 to=lastDate，from=lastDate 往前 spanDays 天（UTC 日历日）。 */
+  function presetRange(lastDate, spanDays) {
+    if (!spanDays) return { from: null, to: null };
+    var dn = dayNumber(lastDate);
+    if (dn === null) return { from: null, to: null };
+    return { from: isoOfDay(dn - spanDays), to: lastDate };
+  }
+
+  /** 按 point[2]（ISO 日期）闭区间筛选；from/to 为 null 或空串表示不限。 */
+  function clipPoints(points, from, to) {
+    return points.filter(function (p) {
+      return (!from || p[2] >= from) && (!to || p[2] <= to);
+    });
+  }
+
+  /** 高亮段状态：任一端缺失/非法 incomplete；起日晚于止日 reversed；否则 ok。 */
+  function segmentStatus(seg) {
+    var a = seg ? dayNumber(seg.from) : null;
+    var b = seg ? dayNumber(seg.to) : null;
+    if (a === null || b === null) return 'incomplete';
+    return a > b ? 'reversed' : 'ok';
+  }
+
+  function cleanDate(s) {
+    return typeof s === 'string' && DATE_RE.test(s) ? s : '';
+  }
+
+  /** 校验本地存储里读出的视图状态，非法部分回落默认值。 */
+  function normalizeView(raw) {
+    var o = raw && typeof raw === 'object' ? raw : {};
+    var span = o.span;
+    if (span !== 'custom' && SPANS.indexOf(span) < 0) span = 1096;
+    var c = o.custom && typeof o.custom === 'object' ? o.custom : {};
+    var segs = [];
+    if (Array.isArray(o.segments)) {
+      for (var i = 0; i < o.segments.length && segs.length < MAX_SEGMENTS; i++) {
+        var s = o.segments[i];
+        if (s && typeof s === 'object') segs.push({ from: cleanDate(s.from), to: cleanDate(s.to) });
+      }
+    }
+    return { span: span, custom: { from: cleanDate(c.from), to: cleanDate(c.to) }, segments: segs };
+  }
+
+  return {
+    build: build,
+    deriveRatio: deriveRatio,
+    MAX_SEGMENTS: MAX_SEGMENTS,
+    SPANS: SPANS,
+    presetRange: presetRange,
+    clipPoints: clipPoints,
+    segmentStatus: segmentStatus,
+    normalizeView: normalizeView
+  };
 });

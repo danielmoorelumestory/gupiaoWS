@@ -49,7 +49,7 @@ function naivePct(days, values, years) {
 
 // ---------- 导出 ----------
 test('导出：CommonJS 只给 build/deriveRatio；普通 script 挂 window.PanoPositionMath', () => {
-  assert.deepEqual(Object.keys(P).sort(), ['build', 'deriveRatio']);
+  assert.deepEqual(Object.keys(P).sort(), ['MAX_SEGMENTS', 'SPANS', 'build', 'clipPoints', 'deriveRatio', 'normalizeView', 'presetRange', 'segmentStatus']);
   const ctx = { window: {} };
   vm.runInNewContext(fs.readFileSync(MODULE_PATH, 'utf8'), ctx);
   assert.equal(typeof ctx.window.PanoPositionMath.build, 'function');
