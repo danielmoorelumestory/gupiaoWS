@@ -305,6 +305,7 @@
         if (pairCharts[i]) {
           pairCharts[i].setOption(graph, { notMerge: true });
           pairCharts[i].resize();
+          setBox(i, !!boxActive[i]);   // notMerge 重建了 toolbox，重新应用框选模式
         } else {
           pairCharts[i] = options.mountChart(plot, graph);
           if (pairCharts[i]) bindPairEvents(pairCharts[i], i);
