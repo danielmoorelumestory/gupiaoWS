@@ -296,6 +296,26 @@
     return typeof s === 'string' && DATE_RE.test(s) ? s : '';
   }
 
+  /** 最小未被占用的色位（忽略 c<0 的项）；用满返回 MAX_SEGMENTS。 */
+  function freeColorSlot(segs) {
+    var used = {};
+    segs.forEach(function (g) { if (g.c >= 0) used[g.c] = true; });
+    for (var k = 0; k < MAX_SEGMENTS; k++) if (!used[k]) return k;
+    return MAX_SEGMENTS - 1;
+  }
+
+  /** 新高亮段默认区间：止日取总时段止日（无则末日）并钳到数据范围；起日=止日前30天，且不早于总时段起日和数据首日。 */
+  function defaultSegment(range, firstDate, lastDate) {
+    var to = (range && range.to) || lastDate || '';
+    if (lastDate && to > lastDate) to = lastDate;
+    if (firstDate && to < firstDate) to = firstDate;
+    var dn = dayNumber(to);
+    var from = dn === null ? '' : isoOfDay(dn - 30);
+    if (range && range.from && range.from > from) from = range.from;
+    if (firstDate && from < firstDate) from = firstDate;
+    return { from: from, to: to };
+  }
+
   /** 校验本地存储里读出的视图状态，非法部分回落默认值。 */
   function normalizeView(raw) {
     var o = raw && typeof raw === 'object' ? raw : {};
@@ -306,9 +326,18 @@
     if (Array.isArray(o.segments)) {
       for (var i = 0; i < o.segments.length && segs.length < MAX_SEGMENTS; i++) {
         var s = o.segments[i];
-        if (s && typeof s === 'object') segs.push({ from: cleanDate(s.from), to: cleanDate(s.to) });
+        if (s && typeof s === 'object') segs.push({ from: cleanDate(s.from), to: cleanDate(s.to), c: s.c });
       }
     }
+    // 色位 c：0..MAX-1 的整数且不重复；否则按顺序补最小空闲色位
+    var used = {};
+    segs.forEach(function (g) {
+      if (typeof g.c === 'number' && g.c % 1 === 0 && g.c >= 0 && g.c < MAX_SEGMENTS && !used[g.c]) used[g.c] = true;
+      else g.c = -1;
+    });
+    segs.forEach(function (g) {
+      if (g.c < 0) { g.c = freeColorSlot(segs); used[g.c] = true; }
+    });
     return { span: span, custom: { from: cleanDate(c.from), to: cleanDate(c.to) }, segments: segs };
   }
 
@@ -318,6 +347,8 @@
     MAX_SEGMENTS: MAX_SEGMENTS,
     SPANS: SPANS,
     presetRange: presetRange,
+    defaultSegment: defaultSegment,
+    freeColorSlot: freeColorSlot,
     clipPoints: clipPoints,
     segmentStatus: segmentStatus,
     normalizeView: normalizeView

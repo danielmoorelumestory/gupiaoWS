@@ -8,24 +8,25 @@
   var STORE_KEY = 'pano.position.view.v1';
   // 时间段颜色与形状按列表位置固定配对（色 + 形双编码）
   var segColors = ['#257de0', '#ec4647', '#00b894', '#6a4ce2', '#008a17', '#ee7fac'];
-  var segSymbols = ['circle', 'rect', 'triangle', 'diamond', 'pin', 'arrow'];
+  var segSymbols = ['circle', 'rect', 'triangle', 'diamond',
+    'path://M50,2 L61,38 L98,38 L68,60 L79,96 L50,74 L21,96 L32,60 L2,38 L39,38 Z', 'arrow'];
   var segSizes = [9, 8, 10, 10, 14, 12];
   var segShapes = [
     '<circle cx="7" cy="7" r="5"/>', '<rect x="2" y="2" width="10" height="10"/>',
     '<polygon points="7,1.5 13,12 1,12"/>', '<polygon points="7,1 13,7 7,13 1,7"/>',
-    '<path d="M7 13 L3 6 A4.6 4.6 0 1 1 11 6 Z"/>', '<polygon points="7,1 13,12 7,9.5 1,12"/>'
+    '<polygon points="7,0.3 8.5,5.3 13.7,5.3 9.5,8.4 11,13.4 7,10.4 3,13.4 4.5,8.4 0.3,5.3 5.5,5.3"/>', '<polygon points="7,1 13,12 7,9.5 1,12"/>'
   ];
   var GRAY_POINT = '#c4ccd4', GRAY_LINE = '#dde2e8';
+
+  // 存储不可用时的内存兜底：保存最近一次视图，切页签/换指数重新渲染仍可恢复（同 detail.js 的做法）
+  var memView = null;
+  var DATE_FMT = /^\d{4}-\d{2}-\d{2}$/;
 
   function loadView() {
     var raw = null;
     try { raw = JSON.parse(root.localStorage.getItem(STORE_KEY)); } catch (e) { raw = null; }
+    if (raw == null && memView) raw = memView;
     return M.normalizeView(raw);
-  }
-
-  function addDays(iso, days) {
-    var t = Date.parse(iso);
-    return isNaN(t) ? '' : new Date(t + days * 86400000).toISOString().slice(0, 10);
   }
 
   function swatch(i) {
@@ -69,6 +70,7 @@
     var firstDate = data.dates[0] || '', lastDate = data.dates[data.dates.length - 1];
     var segCounts = [];
     function save() {
+      memView = JSON.parse(JSON.stringify(view));
       try { root.localStorage.setItem(STORE_KEY, JSON.stringify(view)); } catch (e) { /* 存储不可用时仅保留在内存 */ }
     }
     function clampDate(value) {
@@ -91,11 +93,12 @@
     }
     function segPanelHtml() {
       var rows = view.segments.map(function (seg, i) {
-        return '<div class="pp-seg" data-pp-seg-row="' + i + '">' + swatch(i) + '<span class="pp-seg-name">时间段' + (i + 1) + '</span>' +
-          '<label>起 ' + dateInput('data-pp-seg-from data-seg="' + i + '" aria-label="时间段' + (i + 1) + '起日"', seg.from) + '</label>' +
-          '<label>止 ' + dateInput('data-pp-seg-to data-seg="' + i + '" aria-label="时间段' + (i + 1) + '止日"', seg.to) + '</label>' +
+        var label = '时间段' + (seg.c + 1);
+        return '<div class="pp-seg" data-pp-seg-row="' + i + '">' + swatch(seg.c) + '<span class="pp-seg-name">' + label + '</span>' +
+          '<label>起 ' + dateInput('data-pp-seg-from data-seg="' + i + '" aria-label="' + label + '起日"', seg.from) + '</label>' +
+          '<label>止 ' + dateInput('data-pp-seg-to data-seg="' + i + '" aria-label="' + label + '止日"', seg.to) + '</label>' +
           '<span class="pp-seg-status" data-pp-seg-status="' + i + '" aria-live="polite">' + escape(segStatusText(i)) + '</span>' +
-          '<button type="button" class="pp-seg-del" data-pp-seg-del="' + i + '" aria-label="删除时间段' + (i + 1) + '">删除</button></div>';
+          '<button type="button" class="pp-seg-del" data-pp-seg-del="' + i + '" aria-label="删除' + label + '">删除</button></div>';
       }).join('');
       return rows + '<button type="button" class="pp-seg-add" data-pp-seg-add' + (view.segments.length >= M.MAX_SEGMENTS ? ' disabled' : '') + '>+ 添加时间段</button>';
     }
@@ -133,14 +136,14 @@
       '<div class="pd-ranges pp-controls" role="group" aria-label="分位走势指标">' + buttons(fieldList, 'pp-series', function (key) { return selected.has(key); }) + '</div>' +
       '<div class="pp-trend-plot" data-trend role="img" aria-label="所选指标的滚动分位走势"></div><p class="pp-note" data-trend-note aria-live="polite"></p></section>' +
       '<section class="pd-card pp-section"><div class="pp-head"><div><h3>位置象限</h3><p>横纵轴均为3年滚动分位 · 仅配对有同日观测的数据</p></div>' +
-      '<div class="pd-ranges pp-controls" role="group" aria-label="轨迹时间段">' + buttons(spans, 'pp-span', function (days) { return days === view.span; }) +
-      '</div></div><div class="pp-custom" data-pp-custom-row' + (view.span === 'custom' ? '' : ' hidden') + '>' +
+      '<div class="pd-ranges pp-controls" role="group" aria-label="总时段">' + buttons(spans, 'pp-span', function (days) { return days === view.span; }) +
+      '</div></div><div class="pp-custom" data-pp-custom-row' + (view.span === 'custom' ? '' : ' hidden') + '><span class="pp-seg-name">总时段</span>' +
       '<label>起 ' + dateInput('data-pp-custom="from" aria-label="自定义总时段起日"', view.custom.from) + '</label>' +
       '<label>止 ' + dateInput('data-pp-custom="to" aria-label="自定义总时段止日"', view.custom.to) + '</label>' +
       '<span class="pp-seg-status" data-pp-custom-note aria-live="polite"></span></div>' +
       '<div class="pp-segs" data-pp-segs role="group" aria-label="高亮时间段">' + segPanelHtml() + '</div>' +
       '<div class="pp-note pp-pair-key" data-pp-key><span><i class="pp-key pp-key-past"></i><span data-pp-past-text>过去位置</span></span>' +
-      '<span><i class="pp-key pp-key-5"></i>所选时段最后一次同日观测</span></div><div class="pp-pairs">' + chartCards + '</div></section>';
+      '<span><i class="pp-key pp-key-5"></i>总时段内最后一次同日观测</span></div><div class="pp-pairs">' + chartCards + '</div></section>';
 
     var trendElement = container.querySelector('[data-trend]');
     var trendChart;
@@ -178,12 +181,29 @@
         if (el) el.textContent = segStatusText(i);
       });
     }
+    function segsAt(date) {
+      var hit = [];
+      view.segments.forEach(function (seg) {
+        if (M.segmentStatus(seg) === 'ok' && date >= seg.from && date <= seg.to) hit.push('时间段' + (seg.c + 1));
+      });
+      return hit;
+    }
     function drawQuadrants() {
       var range = currentRange();
+      var reversed = M.segmentStatus(range) === 'reversed';
       var okSegs = [];
       view.segments.forEach(function (seg, i) { if (M.segmentStatus(seg) === 'ok') okSegs.push(i); });
-      var tinted = okSegs.length > 0;
       segCounts = view.segments.map(function () { return 0; });
+      var perQuad = data.quadrants.map(function (q) {
+        var points = reversed ? [] : M.clipPoints(q.points, range.from, range.to);
+        var segPoints = okSegs.map(function (k) {
+          var inSeg = M.clipPoints(points, view.segments[k].from, view.segments[k].to);
+          segCounts[k] += inSeg.length;
+          return inSeg;
+        });
+        return { points: points, segPoints: segPoints };
+      });
+      var tinted = segCounts.reduce(function (a, b) { return a + b; }, 0) > 0;
       container.querySelector('[data-pp-custom-note]').textContent =
         view.span === 'custom' && M.segmentStatus(view.custom) === 'reversed' ? '起日晚于止日，未绘制' : '';
       container.querySelector('[data-pp-past-text]').textContent = tinted ? '其他日期' : '过去位置';
@@ -191,15 +211,10 @@
       data.quadrants.forEach(function (q, i) {
         var plot = container.querySelector('[data-pair="' + i + '"]');
         var readout = container.querySelector('[data-read="' + i + '"]');
-        var points = M.segmentStatus(range) === 'reversed' ? [] : M.clipPoints(q.points, range.from, range.to);
-        var segPoints = okSegs.map(function (k) {
-          var inSeg = M.clipPoints(points, view.segments[k].from, view.segments[k].to);
-          segCounts[k] += inSeg.length;
-          return inSeg;
-        });
+        var points = perQuad[i].points, segPoints = perQuad[i].segPoints;
         var current = points[points.length - 1];
         readout.textContent = current ? current[2] + ' · ' + names[q.xKey] + ' ' + pct(current[0]) + ' · ' + names[q.yKey] + ' ' + pct(current[1]) :
-          '这段时间内没有两项指标均满足分位条件的同日观测。';
+          reversed ? '总时段起日晚于止日，未绘制。' : '这段时间内没有两项指标均满足分位条件的同日观测。';
         plot.hidden = !current;
         if (!current) return;
         var pastName = tinted ? '其他日期' : '过去位置';
@@ -214,11 +229,12 @@
         ];
         okSegs.forEach(function (k, n) {
           if (!segPoints[n].length) return;
-          var name = '时间段' + (k + 1);
+          var c = view.segments[k].c;
+          var name = '时间段' + (c + 1);
           series.push({ name: name + '线', type: 'line', data: segPoints[n], encode: { x: 0, y: 1 }, showSymbol: false, silent: true, z: 3,
-            lineStyle: { color: segColors[k], width: 1.2, opacity: .85 } });
+            lineStyle: { color: segColors[c], width: 1.2, opacity: .85 } });
           series.push({ name: name, type: 'scatter', data: segPoints[n], encode: { x: 0, y: 1 }, z: 4,
-            symbol: segSymbols[k], symbolSize: segSizes[k], itemStyle: { color: segColors[k], borderColor: '#fff', borderWidth: .8 } });
+            symbol: segSymbols[c], symbolSize: segSizes[c], itemStyle: { color: segColors[c], borderColor: '#fff', borderWidth: .8 } });
         });
         series.push({ name: '最新位置', type: 'scatter', data: [current], encode: { x: 0, y: 1 }, symbolSize: 11,
           itemStyle: { color: '#996016', borderColor: '#fff', borderWidth: 1.5 }, z: 6 });
@@ -227,7 +243,9 @@
           xAxis: percentAxis(names[q.xKey] + '分位'), yAxis: percentAxis(names[q.yKey] + '分位'),
           tooltip: { trigger: 'item', confine: true, formatter: function (p) {
             var value = p.value;
-            return '<b>' + escape(p.seriesName) + '</b><br>' + escape(value[2]) + '<br>' +
+            var hit = segsAt(value[2]);
+            return '<b>' + escape(p.seriesName) + '</b><br>' + escape(value[2]) +
+              (hit.length ? '<br>所在时间段：' + escape(hit.join('、')) : '') + '<br>' +
               escape(names[q.xKey] + ' ' + options.formatValue(value[3], q.xKey) + ' · 分位 ' + pct(value[0])) +
               '<br>' + escape(names[q.yKey] + ' ' + options.formatValue(value[4], q.yKey) + ' · 分位 ' + pct(value[1]));
           } },
@@ -251,15 +269,19 @@
       if (!target || target.disabled) return;
       if (target.hasAttribute('data-pp-seg-add')) {
         if (view.segments.length >= M.MAX_SEGMENTS) return;
-        var to = currentRange().to || lastDate || '';
-        var from = to ? clampDate(addDays(to, -30)) : '';
-        view.segments.push({ from: from, to: to });
+        var def = M.defaultSegment(currentRange(), firstDate, lastDate);
+        view.segments.push({ from: def.from, to: def.to, c: M.freeColorSlot(view.segments) });
         save(); rebuildSegs(); drawQuadrants();
+        var fresh = container.querySelector('[data-pp-seg-from][data-seg="' + (view.segments.length - 1) + '"]');
+        if (fresh) fresh.focus();
         return;
       }
       if (target.dataset.ppSegDel != null) {
-        view.segments.splice(Number(target.dataset.ppSegDel), 1);
+        var at = Number(target.dataset.ppSegDel);
+        view.segments.splice(at, 1);
         save(); rebuildSegs(); drawQuadrants();
+        var nextBtn = container.querySelector('[data-pp-seg-del="' + at + '"]') || container.querySelector('[data-pp-seg-add]');
+        if (nextBtn) nextBtn.focus();
         return;
       }
       var key = target.dataset.ppSeries;
@@ -292,8 +314,8 @@
     container.addEventListener('change', function (event) {
       var input = event.target;
       if (!input.matches || !input.matches('input[type="date"]')) return;
-      var value = clampDate(input.value);
-      if (input.value !== value) input.value = value;
+      // 不改写输入框、不钳制：键盘逐位输入年份时会连续触发 change，中间态交给状态判断处理
+      var value = DATE_FMT.test(input.value) ? input.value : '';
       if (input.dataset.ppCustom) {
         view.custom[input.dataset.ppCustom] = value;
       } else if (input.dataset.seg != null) {

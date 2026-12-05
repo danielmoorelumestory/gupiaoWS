@@ -45,7 +45,24 @@ test('normalizeView', () => {
   assert.equal(M.normalizeView({ segments: eight }).segments.length, 6);
   assert.deepEqual(
     M.normalizeView({ segments: [null, 3, { from: '2024-01-01', to: '2024-02-01' }] }).segments,
-    [{ from: '2024-01-01', to: '2024-02-01' }]
+    [{ from: '2024-01-01', to: '2024-02-01', c: 0 }]
   );
   assert.equal(M.normalizeView({ span: 0 }).span, 0);
+});
+
+test('defaultSegment', () => {
+  assert.deepEqual(M.defaultSegment({ from: null, to: null }, '2016-01-04', '2026-12-04'), { from: '2026-11-04', to: '2026-12-04' });
+  assert.deepEqual(M.defaultSegment({ from: '2026-11-20', to: '2026-12-04' }, '2016-01-04', '2026-12-04'), { from: '2026-11-20', to: '2026-12-04' });
+  assert.deepEqual(M.defaultSegment({ from: '', to: '2019-12-31' }, '2021-12-13', '2026-12-04'), { from: '2021-12-13', to: '2021-12-13' });
+  assert.deepEqual(M.defaultSegment({ from: '2024-01-01', to: '' }, '2016-01-04', '2026-12-04'), { from: '2026-11-04', to: '2026-12-04' });
+});
+
+test('normalizeView 色位 c', () => {
+  const seg = (d) => ({ from: '2024-01-0' + d, to: '2024-02-0' + d });
+  const cs = (v) => M.normalizeView(v).segments.map((s) => s.c);
+  assert.deepEqual(cs({ segments: [seg(1), seg(2), seg(3)] }), [0, 1, 2]);
+  assert.deepEqual(cs({ segments: [{ ...seg(1), c: 2 }, { ...seg(2), c: 2 }, { ...seg(3), c: 9 }, { ...seg(4), c: 1.5 }] }), [2, 0, 1, 3]);
+  const kept = M.normalizeView({ segments: [{ ...seg(1), c: 0 }, { ...seg(2), c: 1 }, { ...seg(3), c: 2 }] });
+  kept.segments.splice(0, 1);
+  assert.deepEqual(cs(JSON.parse(JSON.stringify(kept))), [1, 2]);
 });
