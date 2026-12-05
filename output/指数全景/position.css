@@ -41,7 +41,12 @@
 .pd-position .pp-trend-plot { height: 270px; }
 .pd-position .pp-pairs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
 .pd-position .pp-pair { min-width: 0; padding: 10px 12px; border: 1px solid var(--pd-border); border-radius: 10px; }
-.pd-position .pp-pair h4 { margin: 0 0 4px; font-size: 13px; }
+.pd-position .pp-pair-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 4px; }
+.pd-position .pp-pair h4 { margin: 0; font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+.pd-position .pp-zoom-tools { display: flex; flex: none; gap: 6px; }
+.pd-position .pp-zoom-tools button { min-height: 28px; padding: 2px 10px; border: 1px solid var(--pd-border); border-radius: 6px; background: #fff; cursor: pointer; font: inherit; font-size: 12px; white-space: nowrap; }
+.pd-position .pp-zoom-tools button[aria-pressed="true"] { background: var(--pd-primary-soft); color: var(--pd-primary); border-color: var(--pd-primary); font-weight: 650; }
+.pd-position .pp-zoom-tools button:disabled { opacity: .45; cursor: not-allowed; }
 .pd-position .pp-pair-plot { height: 270px; }
 .pd-position .pp-pair-read { color: var(--pd-mut); font-size: 12px; }
 .pd-position .pp-pair-key { display: flex; flex-wrap: wrap; gap: 4px 14px; }
@@ -57,4 +62,5 @@
   .pd-position .pp-seg { gap: 6px 8px; }
   .pd-position .pp-seg-name { min-width: 0; }
   .pd-position .pp-seg button, .pd-position .pp-seg-add { min-height: 36px; }
+  .pd-position .pp-zoom-tools button { min-height: 32px; }
 }

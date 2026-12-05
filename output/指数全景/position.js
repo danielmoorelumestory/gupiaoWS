@@ -54,13 +54,23 @@
     }).join('');
   }
 
-  function percentAxis(name) {
-    return {
-      type: 'value', name: name, min: 0, max: 100, interval: 20,
+  // 象限图（quadrant 为真）去掉固定间隔，放大后刻度自动加密；走势图保持 0/20/…/100%
+  function percentAxis(name, quadrant) {
+    var axis = {
+      type: 'value', name: name, min: 0, max: 100,
       nameLocation: 'middle', nameGap: 27,
       axisLabel: { formatter: '{value}%', hideOverlap: true },
       splitLine: { lineStyle: { color: '#e8eef4' } }
     };
+    if (quadrant) {
+      axis.splitNumber = 5;
+      axis.axisLabel.formatter = function (value) {
+        return (Math.round(value) === value ? String(value) : value.toFixed(1)) + '%';
+      };
+    } else {
+      axis.interval = 20;
+    }
+    return axis;
   }
 
   function render(container, data, options) {
@@ -108,7 +118,9 @@
     var names = Object.fromEntries(fieldList.map(function (field) { return field.slice(0, 2); }));
     var chartCards = data.quadrants.map(function (q, i) {
       var title = names[q.xKey] + ' × ' + names[q.yKey];
-      return '<article class="pp-pair"><h4>' + escape(title) + '</h4><div class="pp-pair-plot" data-pair="' + i +
+      return '<article class="pp-pair"><div class="pp-pair-head"><h4>' + escape(title) + '</h4><div class="pp-zoom-tools">' +
+        '<button type="button" data-pp-zoom-box="' + i + '" aria-pressed="false">框选</button>' +
+        '<button type="button" data-pp-zoom-reset="' + i + '" disabled>还原</button></div></div><div class="pp-pair-plot" data-pair="' + i +
         '" role="img" aria-label="' + escape(title + '滚动分位轨迹') + '"></div><p class="pp-pair-read" data-read="' + i + '" aria-live="polite"></p></article>';
     }).join('');
     var tableRows = fieldList.map(function (field) {
@@ -175,6 +187,43 @@
     }
 
     var pairCharts = [];
+    var zoomState = [];   // zoomState[i] = {x:[起,止], y:[起,止]} | null，仅本次渲染内有效，不保存
+    var boxActive = [];
+    var coarse = !!(root.matchMedia && root.matchMedia('(pointer: coarse)').matches);
+    function zoomOption(i) {
+      var z = zoomState[i];
+      var base = { type: 'inside', filterMode: 'none', zoomOnMouseWheel: coarse ? true : 'ctrl',
+        moveOnMouseWheel: false, moveOnMouseMove: !!z };
+      var bx = { xAxisIndex: 0 }, by = { yAxisIndex: 0 };
+      if (z) {
+        bx.startValue = z.x[0]; bx.endValue = z.x[1];
+        by.startValue = z.y[0]; by.endValue = z.y[1];
+      }
+      return [Object.assign({}, base, bx), Object.assign({}, base, by)];
+    }
+    function zoomButtons(i) {
+      return [container.querySelector('[data-pp-zoom-box="' + i + '"]'), container.querySelector('[data-pp-zoom-reset="' + i + '"]')];
+    }
+    function setBox(i, on) {
+      boxActive[i] = on;
+      var btn = zoomButtons(i)[0];
+      if (btn) btn.setAttribute('aria-pressed', String(on));
+      if (pairCharts[i]) pairCharts[i].dispatchAction({ type: 'takeGlobalCursor', key: 'dataZoomSelect', dataZoomSelectActive: on });
+    }
+    function syncZoom(i) {
+      var chart = pairCharts[i];
+      var dz = (chart.getOption().dataZoom || []);
+      var dx = dz[0], dy = dz[1];
+      var full = !dx || !dy || (dx.start <= 0 && dx.end >= 100 && dy.start <= 0 && dy.end >= 100);
+      zoomState[i] = full ? null : { x: [dx.startValue, dx.endValue], y: [dy.startValue, dy.endValue] };
+      zoomButtons(i)[1].disabled = full;
+      chart.setOption({ dataZoom: [{ moveOnMouseMove: !full }, { moveOnMouseMove: !full }] });
+      if (boxActive[i]) setBox(i, false);
+    }
+    // 每张图首次挂载后只绑定一次事件（后续重绘走 setOption，不会重复绑定）
+    function bindPairEvents(chart, i) {
+      chart.on('datazoom', function () { syncZoom(i); });
+    }
     function refreshStatuses() {
       view.segments.forEach(function (seg, i) {
         var el = container.querySelector('[data-pp-seg-status="' + i + '"]');
@@ -240,7 +289,7 @@
           itemStyle: { color: '#996016', borderColor: '#fff', borderWidth: 1.5 }, z: 6 });
         var graph = {
           animation: false, grid: { left: 70, right: 29, top: 16, bottom: 63 },
-          xAxis: percentAxis(names[q.xKey] + '分位'), yAxis: percentAxis(names[q.yKey] + '分位'),
+          xAxis: percentAxis(names[q.xKey] + '分位', true), yAxis: percentAxis(names[q.yKey] + '分位', true),
           tooltip: { trigger: 'item', confine: true, formatter: function (p) {
             var value = p.value;
             var hit = segsAt(value[2]);
@@ -249,6 +298,8 @@
               escape(names[q.xKey] + ' ' + options.formatValue(value[3], q.xKey) + ' · 分位 ' + pct(value[0])) +
               '<br>' + escape(names[q.yKey] + ' ' + options.formatValue(value[4], q.yKey) + ' · 分位 ' + pct(value[1]));
           } },
+          dataZoom: zoomOption(i),
+          toolbox: { show: true, itemSize: 0, left: -9999, top: -9999, feature: { dataZoom: { filterMode: 'none', xAxisIndex: 0, yAxisIndex: 0 } } },
           series: series
         };
         if (pairCharts[i]) {
@@ -256,6 +307,7 @@
           pairCharts[i].resize();
         } else {
           pairCharts[i] = options.mountChart(plot, graph);
+          if (pairCharts[i]) bindPairEvents(pairCharts[i], i);
         }
       });
       refreshStatuses();
@@ -265,6 +317,20 @@
       container.querySelector('[data-pp-segs]').innerHTML = segPanelHtml();
     }
     container.addEventListener('click', function (event) {
+      var zb = event.target.closest('button[data-pp-zoom-box],button[data-pp-zoom-reset]');
+      if (zb) {
+        if (zb.disabled) return;
+        var zi = Number(zb.hasAttribute('data-pp-zoom-box') ? zb.dataset.ppZoomBox : zb.dataset.ppZoomReset);
+        if (!pairCharts[zi]) return;
+        if (zb.hasAttribute('data-pp-zoom-box')) {
+          setBox(zi, !boxActive[zi]);
+        } else {
+          pairCharts[zi].dispatchAction({ type: 'dataZoom', start: 0, end: 100 });
+          zoomState[zi] = null;
+          zb.disabled = true;
+        }
+        return;
+      }
       var target = event.target.closest('button[data-pp-window],button[data-pp-series],button[data-pp-span],button[data-pp-seg-add],button[data-pp-seg-del]');
       if (!target || target.disabled) return;
       if (target.hasAttribute('data-pp-seg-add')) {
