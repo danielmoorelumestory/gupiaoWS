@@ -54,8 +54,18 @@
     }).join('');
   }
 
+  // 象限图刻度标签。range 为该轴当前窗口 [起,止]（null 为全貌）：全貌照常显示 0% 与 100%；
+  // 放大后隐藏首尾（窗口边缘值会紧贴整刻度）；窗口宽 ≥ 20 显示整数（刻度间隔 ≥ 5），
+  // < 20 保留 1 位小数（minValueSpan 2 下刻度间隔 ≥ 0.5，同轴不会出现重复标签）
+  function quadrantLabel(range) {
+    var span = range ? range[1] - range[0] : 100;
+    var zoomed = span < 100, digits = span < 20 ? 1 : 0;
+    return { hideOverlap: true, showMinLabel: !zoomed, showMaxLabel: !zoomed,
+      formatter: function (value) { return value.toFixed(digits) + '%'; } };
+  }
+
   // 象限图（quadrant 为真）去掉固定间隔，放大后刻度自动加密；走势图保持 0/20/…/100%
-  function percentAxis(name, quadrant) {
+  function percentAxis(name, quadrant, range) {
     var axis = {
       type: 'value', name: name, min: 0, max: 100,
       nameLocation: 'middle', nameGap: 27,
@@ -64,9 +74,8 @@
     };
     if (quadrant) {
       axis.splitNumber = 5;
-      axis.axisLabel.formatter = function (value) {
-        return (Math.round(value) === value ? String(value) : value.toFixed(1)) + '%';
-      };
+      axis.nameGap = 40;
+      axis.axisLabel = quadrantLabel(range);
     } else {
       axis.interval = 20;
     }
@@ -119,8 +128,8 @@
     var chartCards = data.quadrants.map(function (q, i) {
       var title = names[q.xKey] + ' × ' + names[q.yKey];
       return '<article class="pp-pair"><div class="pp-pair-head"><h4>' + escape(title) + '</h4><div class="pp-zoom-tools">' +
-        '<button type="button" data-pp-zoom-box="' + i + '" aria-pressed="false">框选</button>' +
-        '<button type="button" data-pp-zoom-reset="' + i + '" disabled>还原</button></div></div><div class="pp-pair-plot" data-pair="' + i +
+        '<button type="button" data-pp-zoom-box="' + i + '" aria-pressed="false" aria-label="' + escape('框选放大：' + title) + '">框选</button>' +
+        '<button type="button" data-pp-zoom-reset="' + i + '" aria-label="' + escape('还原：' + title) + '" disabled>还原</button></div></div><div class="pp-pair-plot" data-pair="' + i +
         '" role="img" aria-label="' + escape(title + '滚动分位轨迹') + '"></div><p class="pp-pair-read" data-read="' + i + '" aria-live="polite"></p></article>';
     }).join('');
     var tableRows = fieldList.map(function (field) {
@@ -190,11 +199,11 @@
     var pairCharts = [];
     var zoomState = [];   // zoomState[i] = {x:[起,止], y:[起,止]} | null，仅本次渲染内有效，不保存
     var boxActive = [];
-    var coarse = !!(root.matchMedia && root.matchMedia('(pointer: coarse)').matches);
+    // 未放大时不拦截拖动（手机单指竖滑要能滚动页面）；最多放大到 2 个百分点宽
     function zoomOption(i) {
       var z = zoomState[i];
-      var base = { type: 'inside', filterMode: 'none', zoomOnMouseWheel: coarse ? true : 'ctrl',
-        moveOnMouseWheel: false, moveOnMouseMove: !!z };
+      var base = { type: 'inside', filterMode: 'none', zoomOnMouseWheel: 'ctrl', moveOnMouseWheel: false,
+        moveOnMouseMove: !!z, preventDefaultMouseMove: !!z, minValueSpan: 2 };
       var bx = { xAxisIndex: 0 }, by = { yAxisIndex: 0 };
       if (z) {
         bx.startValue = z.x[0]; bx.endValue = z.x[1];
@@ -218,15 +227,38 @@
       var full = !dx || !dy || (dx.start <= 0 && dx.end >= 100 && dy.start <= 0 && dy.end >= 100);
       zoomState[i] = full ? null : { x: [dx.startValue, dx.endValue], y: [dy.startValue, dy.endValue] };
       zoomButtons(i)[1].disabled = full;
-      chart.setOption({ dataZoom: [{ moveOnMouseMove: !full }, { moveOnMouseMove: !full }] });
+      var z = zoomState[i];
+      chart.setOption({
+        dataZoom: [{ moveOnMouseMove: !full, preventDefaultMouseMove: !full }, { moveOnMouseMove: !full, preventDefaultMouseMove: !full }],
+        xAxis: { axisLabel: quadrantLabel(z && z.x) }, yAxis: { axisLabel: quadrantLabel(z && z.y) }
+      });
       if (boxActive[i]) setBox(i, false);
     }
     // 每张图首次挂载后只绑定一次事件（后续重绘走 setOption，不会重复绑定）
     function bindPairEvents(chart, i) {
       chart.on('datazoom', function () { syncZoom(i); });
-      chart.on('click', function (p) { if (p && p.componentType === 'series' && p.seriesType === 'scatter') addSegmentAt(p.value && p.value[2]); });
+      chart.on('click', function (p) {
+        if (boxActive[i]) return;   // 框选模式下单击不加段
+        if (p && p.componentType === 'series' && p.seriesType === 'scatter') addSegmentAt(p.value && p.value[2], i);
+      });
+      // 无 Ctrl 的滚轮/触控板滚动不交给图表，页面照常滚动；Ctrl 滚轮（含触控板捏合）才缩放
+      chart.getDom().addEventListener('wheel', function (e) { if (!e.ctrlKey) e.stopPropagation(); }, true);
     }
-    function addSegmentAt(date) {
+    // 重绘清掉了提示框：在被点的日期上重新显示，优先新段那个系列
+    function showTipAt(i, date, prefer) {
+      var chart = pairCharts[i];
+      if (!chart) return;
+      var hit = null;
+      (chart.getOption().series || []).forEach(function (s, si) {
+        if (s.type !== 'scatter' || (hit && hit.prefer)) return;
+        for (var k = 0; k < s.data.length; k++) {
+          var d = s.data[k], v = d && d.value ? d.value : d;
+          if (v && v[2] === date) { hit = { si: si, k: k, prefer: s.name === prefer }; return; }
+        }
+      });
+      if (hit) chart.dispatchAction({ type: 'showTip', seriesIndex: hit.si, dataIndex: hit.k });
+    }
+    function addSegmentAt(date, i) {
       var hint = container.querySelector('[data-pp-seg-hint]');
       var win = M.tradingWindow(data.dates, date, 15);
       if (!win) return;
@@ -234,9 +266,15 @@
       var dup = view.segments.some(function (g) { return g.from === win.from && g.to === win.to; });
       if (dup) { hint.textContent = '该时间段已存在'; return; }
       var c = M.freeColorSlot(view.segments);
+      var plot = container.querySelector('[data-pair="' + i + '"]');
+      var top = plot.getBoundingClientRect().top;
       view.segments.push({ from: win.from, to: win.to, c: c });
       save(); rebuildSegs(); drawQuadrants();
       hint.textContent = '已加入时间段' + (c + 1) + '：' + win.from + ' 至 ' + win.to;
+      // 面板多了一行会把图整体下推：补回滚动，被点的图留在原处，连续点点不会点偏
+      var shift = plot.getBoundingClientRect().top - top;
+      if (shift) root.scrollBy(0, shift);
+      showTipAt(i, date, '时间段' + (c + 1));
     }
     function refreshStatuses() {
       view.segments.forEach(function (seg, i) {
@@ -279,6 +317,7 @@
         readout.textContent = current ? current[2] + ' · ' + names[q.xKey] + ' ' + pct(current[0]) + ' · ' + names[q.yKey] + ' ' + pct(current[1]) :
           reversed ? '总时段起日晚于止日，未绘制。' : '这段时间内没有两项指标均满足分位条件的同日观测。';
         plot.hidden = !current;
+        zoomButtons(i).forEach(function (btn) { btn.hidden = !current; });   // 图隐藏时不留无用的「框选」「还原」
         if (!current) return;
         var pastName = tinted ? '其他日期' : '过去位置';
         var series = [
@@ -301,9 +340,12 @@
         });
         series.push({ name: '最新位置', type: 'scatter', data: [current], encode: { x: 0, y: 1 }, symbolSize: 11,
           itemStyle: { color: '#996016', borderColor: '#fff', borderWidth: 1.5 }, z: 6 });
+        var z = zoomState[i];
+        var yAxis = percentAxis(names[q.yKey] + '分位', true, z && z.y);
+        yAxis.nameGap = 48;   // 放大后纵轴标签带 1 位小数（如 72.0%）更宽，轴名再让出一些才不压字
         var graph = {
-          animation: false, grid: { left: 70, right: 29, top: 16, bottom: 63 },
-          xAxis: percentAxis(names[q.xKey] + '分位', true), yAxis: percentAxis(names[q.yKey] + '分位', true),
+          animation: false, grid: { left: 80, right: 29, top: 16, bottom: 63 },
+          xAxis: percentAxis(names[q.xKey] + '分位', true, z && z.x), yAxis: yAxis,
           tooltip: { trigger: 'item', confine: true, formatter: function (p) {
             var value = p.value;
             var hit = segsAt(value[2]);
@@ -311,7 +353,7 @@
               (hit.length ? '<br>所在时间段：' + escape(hit.join('、')) : '') + '<br>' +
               escape(names[q.xKey] + ' ' + options.formatValue(value[3], q.xKey) + ' · 分位 ' + pct(value[0])) +
               '<br>' + escape(names[q.yKey] + ' ' + options.formatValue(value[4], q.yKey) + ' · 分位 ' + pct(value[1])) +
-              '<br>点击：加入前后15个交易日为时间段';
+              (view.segments.length >= M.MAX_SEGMENTS ? '<br>已满 6 个时间段，删除一个后可点击加入' : '<br>点击：加入前后15个交易日为时间段');
           } },
           dataZoom: zoomOption(i),
           toolbox: { show: true, itemSize: 0, left: -9999, top: -9999, feature: { dataZoom: { filterMode: 'none', xAxisIndex: 0, yAxisIndex: 0 } } },
@@ -331,6 +373,7 @@
 
     function rebuildSegs() {
       container.querySelector('[data-pp-segs]').innerHTML = segPanelHtml();
+      container.querySelector('[data-pp-seg-hint]').textContent = '';   // 段落已变，上一次的提示作废
     }
     container.addEventListener('click', function (event) {
       var zb = event.target.closest('button[data-pp-zoom-box],button[data-pp-zoom-reset]');
@@ -405,6 +448,7 @@
       } else {
         return;
       }
+      container.querySelector('[data-pp-seg-hint]').textContent = '';
       save();
       drawQuadrants();
     });
