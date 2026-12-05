@@ -316,6 +316,16 @@
     return { from: from, to: to };
   }
 
+  /** 以 date（精确命中，否则取不晚于它的最后一个交易日；早于首日取首日）为中心，前后各 n 个交易日的起止；无效输入返回 null。 */
+  function tradingWindow(dates, date, n) {
+    if (!Array.isArray(dates) || !dates.length || typeof date !== 'string' || !DATE_RE.test(date)) return null;
+    var i = 0;
+    for (var k = 0; k < dates.length; k++) {
+      if (dates[k] <= date) i = k; else break;
+    }
+    return { from: dates[Math.max(0, i - n)], to: dates[Math.min(dates.length - 1, i + n)] };
+  }
+
   /** 校验本地存储里读出的视图状态，非法部分回落默认值。 */
   function normalizeView(raw) {
     var o = raw && typeof raw === 'object' ? raw : {};
@@ -351,6 +361,7 @@
     freeColorSlot: freeColorSlot,
     clipPoints: clipPoints,
     segmentStatus: segmentStatus,
-    normalizeView: normalizeView
+    normalizeView: normalizeView,
+    tradingWindow: tradingWindow
   };
 });

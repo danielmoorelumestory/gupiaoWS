@@ -66,3 +66,22 @@ test('normalizeView 色位 c', () => {
   kept.segments.splice(0, 1);
   assert.deepEqual(cs(JSON.parse(JSON.stringify(kept))), [1, 2]);
 });
+
+test('tradingWindow', () => {
+  const days = [];
+  for (let t = Date.parse('2024-01-01T00:00:00Z'); days.length < 40; t += 86400000) {
+    const w = new Date(t).getUTCDay();
+    if (w !== 0 && w !== 6) days.push(new Date(t).toISOString().slice(0, 10));
+  }
+  assert.deepEqual(M.tradingWindow(days, days[20], 15), { from: days[5], to: days[35] });
+  assert.equal(M.tradingWindow(days, days[3], 15).from, days[0]);
+  assert.equal(M.tradingWindow(days, days[38], 15).to, days[39]);
+  // 周六 → 取前一个交易日（周五）为中心
+  const fri = days.find((d) => new Date(d + 'T00:00:00Z').getUTCDay() === 5 && days.indexOf(d) >= 16);
+  const sat = new Date(Date.parse(fri + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
+  const fi = days.indexOf(fri);
+  assert.deepEqual(M.tradingWindow(days, sat, 2), { from: days[fi - 2], to: days[fi + 2] });
+  assert.deepEqual(M.tradingWindow(days, '2000-01-01', 2), { from: days[0], to: days[2] });
+  assert.equal(M.tradingWindow([], '2024-02-01', 15), null);
+  assert.equal(M.tradingWindow(days, 'bad', 15), null);
+});

@@ -154,6 +154,7 @@
       '<label>止 ' + dateInput('data-pp-custom="to" aria-label="自定义总时段止日"', view.custom.to) + '</label>' +
       '<span class="pp-seg-status" data-pp-custom-note aria-live="polite"></span></div>' +
       '<div class="pp-segs" data-pp-segs role="group" aria-label="高亮时间段">' + segPanelHtml() + '</div>' +
+      '<p class="pp-seg-hint" data-pp-seg-hint aria-live="polite"></p>' +
       '<div class="pp-note pp-pair-key" data-pp-key><span><i class="pp-key pp-key-past"></i><span data-pp-past-text>过去位置</span></span>' +
       '<span><i class="pp-key pp-key-5"></i>总时段内最后一次同日观测</span></div><div class="pp-pairs">' + chartCards + '</div></section>';
 
@@ -223,6 +224,19 @@
     // 每张图首次挂载后只绑定一次事件（后续重绘走 setOption，不会重复绑定）
     function bindPairEvents(chart, i) {
       chart.on('datazoom', function () { syncZoom(i); });
+      chart.on('click', function (p) { if (p && p.componentType === 'series' && p.seriesType === 'scatter') addSegmentAt(p.value && p.value[2]); });
+    }
+    function addSegmentAt(date) {
+      var hint = container.querySelector('[data-pp-seg-hint]');
+      var win = M.tradingWindow(data.dates, date, 15);
+      if (!win) return;
+      if (view.segments.length >= M.MAX_SEGMENTS) { hint.textContent = '最多 6 个时间段，请先删除一个'; return; }
+      var dup = view.segments.some(function (g) { return g.from === win.from && g.to === win.to; });
+      if (dup) { hint.textContent = '该时间段已存在'; return; }
+      var c = M.freeColorSlot(view.segments);
+      view.segments.push({ from: win.from, to: win.to, c: c });
+      save(); rebuildSegs(); drawQuadrants();
+      hint.textContent = '已加入时间段' + (c + 1) + '：' + win.from + ' 至 ' + win.to;
     }
     function refreshStatuses() {
       view.segments.forEach(function (seg, i) {
@@ -296,7 +310,8 @@
             return '<b>' + escape(p.seriesName) + '</b><br>' + escape(value[2]) +
               (hit.length ? '<br>所在时间段：' + escape(hit.join('、')) : '') + '<br>' +
               escape(names[q.xKey] + ' ' + options.formatValue(value[3], q.xKey) + ' · 分位 ' + pct(value[0])) +
-              '<br>' + escape(names[q.yKey] + ' ' + options.formatValue(value[4], q.yKey) + ' · 分位 ' + pct(value[1]));
+              '<br>' + escape(names[q.yKey] + ' ' + options.formatValue(value[4], q.yKey) + ' · 分位 ' + pct(value[1])) +
+              '<br>点击：加入前后15个交易日为时间段';
           } },
           dataZoom: zoomOption(i),
           toolbox: { show: true, itemSize: 0, left: -9999, top: -9999, feature: { dataZoom: { filterMode: 'none', xAxisIndex: 0, yAxisIndex: 0 } } },
