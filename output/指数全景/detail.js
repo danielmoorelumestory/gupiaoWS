@@ -296,7 +296,8 @@
         type: 'time', axisLine: { lineStyle: { color: COLORS.grid } },
         axisLabel: { color: COLORS.text, hideOverlap: true }, splitLine: { show: false }
       },
-      dataZoom: [{ type: 'inside' }, { type: 'slider', height: 14, bottom: 6, showDetail: false, borderColor: '#e2e8f0', fillerColor: 'rgba(29,92,158,0.08)' }],
+      // 不拦截 touchmove 默认动作：配合 CSS touch-action: pan-y，手机竖滑滚动页面，横滑和双指仍平移/缩放图表
+      dataZoom: [{ type: 'inside', preventDefaultMouseMove: false }, { type: 'slider', height: 14, bottom: 6, showDetail: false, borderColor: '#e2e8f0', fillerColor: 'rgba(29,92,158,0.08)' }],
       textStyle: { fontFamily: 'inherit' }
     };
   }

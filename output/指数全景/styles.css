@@ -385,7 +385,8 @@ table.grid.compact th, table.grid.compact td { padding: 7px 6px; }
 .picker-tools select {
   height: 28px; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 11.5px; background: #fff; padding: 0 6px; color: var(--ink); max-width: 100%;
 }
-.chart { width: 100%; height: 300px; }
+/* 竖滑交给浏览器滚动页面，横滑与双指留给图表（图表的 inside 缩放不拦截 touchmove 默认动作） */
+.chart { width: 100%; height: 300px; touch-action: pan-y; }
 .chart-meta { font-size: 11px; color: var(--hint); margin: 6px 0 0; }
 /* 叠加：按组整组替换 + 满额替换提示 */
 .ov-groups { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 2px 0 8px; }

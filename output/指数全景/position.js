@@ -250,7 +250,7 @@
           axisPointer: { label: { formatter: function (p) { return root.echarts.time.format(p.value, '{yyyy}-{MM}-{dd}', false); } } } },
         yAxis: yAxes,
         tooltip: { trigger: 'axis', confine: true, valueFormatter: function (value) { return pct(value); } },
-        dataZoom: [Object.assign({ type: 'inside', zoomOnMouseWheel: 'ctrl', moveOnMouseWheel: false }, trendPanOption()),
+        dataZoom: [Object.assign({ type: 'inside', zoomOnMouseWheel: 'ctrl', moveOnMouseWheel: false, preventDefaultMouseMove: false }, trendPanOption()),
           { type: 'slider', height: 14, bottom: 2 }],
         // 拖选加段：隐藏工具栏 + takeGlobalCursor 触发横向刷选（同象限「框选」，选区框同色）；选区外系列不变暗
         brush: { xAxisIndex: 0, outOfBrush: { colorAlpha: 1 },
@@ -271,10 +271,12 @@
       }
       if (trendChart && trendBrushOn) applyTrendBrush();   // 重绘后仍在拖选模式：重新应用
     }
-    // 拖选模式：刷选 lineX（单选区）。期间只关掉 inside 的拖动平移（及其 preventDefault），
-    // Ctrl 滚轮/触控板捏合仍缩放图表，不落到浏览器缩放整页；退出后恢复
+    // 拖选模式：刷选 lineX（单选区）。期间只关掉 inside 的拖动平移，
+    // Ctrl 滚轮/触控板捏合仍缩放图表，不落到浏览器缩放整页；退出后恢复。
+    // 平移从不拦截 touchmove 默认动作（preventDefaultMouseMove: false）：配合 CSS touch-action: pan-y，
+    // 手机竖滑由浏览器滚动页面，横滑和双指仍交给图表
     function trendPanOption() {
-      return { moveOnMouseMove: !trendBrushOn, preventDefaultMouseMove: !trendBrushOn };
+      return { moveOnMouseMove: !trendBrushOn };
     }
     function applyTrendBrush() {
       trendChart.dispatchAction({ type: 'takeGlobalCursor', key: 'brush',

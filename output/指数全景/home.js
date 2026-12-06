@@ -539,7 +539,8 @@
         tooltip: { trigger: 'axis', confine: true, axisPointer: { type: 'cross', crossStyle: { color: '#718096', type: 'dashed', width: 1 } }, valueFormatter: function (v) { return isNum(v) ? v.toFixed(2) : '—'; } },
         xAxis: { type: 'category', data: res.dates, boundaryGap: false, axisLabel: { color: '#94a3b8' }, axisLine: { lineStyle: { color: '#e2e8f0' } } },
         yAxis: { type: 'value', scale: true, name: '起点=100', nameTextStyle: { color: '#94a3b8' }, axisLabel: { color: '#94a3b8' }, splitLine: { lineStyle: { color: '#f0f3f7' } } },
-        dataZoom: [{ type: 'inside' }, { type: 'slider', height: 18, bottom: 10 }],
+        // 不拦截 touchmove 默认动作：配合 CSS touch-action: pan-y，手机竖滑滚动页面
+        dataZoom: [{ type: 'inside', preventDefaultMouseMove: false }, { type: 'slider', height: 18, bottom: 10 }],
         series: res.lines.map(function (l) {
           return { name: l.name, type: 'line', data: l.values, showSymbol: false, lineStyle: { width: 1.6 }, emphasis: { focus: 'series' } };
         })

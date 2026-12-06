@@ -84,7 +84,8 @@
 .pano-detail .pd-kpi-pct .pd-kpi-v { color: var(--brand, #123f6d); }
 .pano-detail .pd-kpi-gain { margin-left: auto; text-align: right; }
 .pano-detail .pd-cover-note { margin: 4px 0 0; font-size: 11.5px; color: var(--pd-muted); }
-.pano-detail .pd-chart { width: 100%; height: 240px; }
+/* 竖滑交给浏览器滚动页面，横滑与双指留给图表（图表的 inside 缩放不拦截 touchmove 默认动作） */
+.pano-detail .pd-chart { width: 100%; height: 240px; touch-action: pan-y; }
 .pano-detail .pd-chart-main { height: 420px; margin-top: 6px; }
 .pano-detail .pd-chart-dd { height: 190px; }
 .pano-detail .pd-plot-legend { display: flex; gap: 6px 16px; flex-wrap: wrap; font-size: 11px; color: var(--pd-mut); margin: 6px 0 8px; }
