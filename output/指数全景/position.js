@@ -32,7 +32,7 @@
   function swatch(i) {
     return '<svg class="pp-seg-swatch" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" fill="' + segColors[i] + '">' + segShapes[i] + '</svg>';
   }
-  var windows = [[3, '近3年分位'], [5, '近5年分位']];
+  var windows = [[3, '近3年分位'], [5, '近5年分位'], [10, '近10年分位']];
   var RAW_PRICE = 'priceRaw';
   var fields = [
     ['price', '收盘点位', '#2567a8'], ['pe', '市盈率', '#996016'], ['eps', '每股盈利', '#7350a1'],
@@ -84,7 +84,7 @@
   }
 
   function render(container, data, options) {
-    var selected = new Set(['price', 'pe']);
+    var selected = new Set([RAW_PRICE, 'price', 'pe']);
     var windowYears = 3;
     var view = loadView();
     var firstDate = data.dates[0] || '', lastDate = data.dates[data.dates.length - 1];
@@ -126,8 +126,8 @@
       return field[0] === 'mcap' ? [field[0], options.marketCapLabel, field[2]] : field;
     });
     var names = Object.fromEntries(fieldList.map(function (field) { return field.slice(0, 2); }));
-    // 分位走势额外可叠加真实收盘价（实际点位，画在右轴，不是分位）
-    var trendFields = fieldList.concat([[RAW_PRICE, '真实收盘价', '#1f2937']]);
+    // 分位走势额外可叠加真实收盘价（实际点位，画在右轴，不是分位），放在第一个、默认显示
+    var trendFields = [[RAW_PRICE, '真实收盘价', '#1f2937']].concat(fieldList);
     var chartCards = data.quadrants.map(function (q, i) {
       var title = names[q.xKey] + ' × ' + names[q.yKey];
       return '<article class="pp-pair"><div class="pp-pair-head"><h4>' + escape(title) + '</h4><div class="pp-zoom-tools">' +
@@ -137,15 +137,16 @@
     }).join('');
     var tableRows = fieldList.map(function (field) {
       var key = field[0], item = data.metrics[key], i = item.latestIndex;
-      var p3 = item.p3[i], p5 = item.p5[i];
+      var p3 = item.p3[i], p5 = item.p5[i], p10 = item.p10[i];
       var source = key === 'profitExp' ? '本地计算' : (options.sources[key] || {}).label;
       var observed = escape(data.dates[i] || '—') + (i >= 0 && source ? '<small class="pp-source">' + escape(source) + '</small>' : '');
       var markers = (p3 == null ? '' : '<i class="pp-mark-3" style="left:' + p3 + '%"></i>') +
-        (p5 == null ? '' : '<i class="pp-mark-5" style="left:' + p5 + '%"></i>');
+        (p5 == null ? '' : '<i class="pp-mark-5" style="left:' + p5 + '%"></i>') +
+        (p10 == null ? '' : '<i class="pp-mark-10" style="left:' + p10 + '%"></i>');
       return '<tr><th scope="row">' + escape(field[1]) + '</th><td>' + escape(options.formatValue(item.values[i], key)) +
         '<span class="pp-mobile-observation">' + observed + '</span></td><td>' + observed +
         '</td><td><span class="pp-scale" aria-hidden="true">' + markers +
-        '</span></td><td>' + pct(p3) + '</td><td>' + pct(p5) + '</td></tr>';
+        '</span></td><td>' + pct(p3) + '</td><td>' + pct(p5) + '</td><td>' + pct(p10) + '</td></tr>';
     }).join('');
 
     // 版面顺序：位置象限 → 分位走势 → 统一分位
@@ -154,8 +155,9 @@
       '<div class="pp-table-wrap" tabindex="0" role="region" aria-label="分位一览"><table class="pp-table"><thead><tr>' +
       '<th scope="col">指标</th><th scope="col">最新值</th><th scope="col">观测日期</th><th scope="col">0–100%</th>' +
       '<th scope="col"><span class="pp-key pp-key-3"></span>3年分位</th><th scope="col"><span class="pp-key pp-key-5"></span>5年分位</th>' +
+      '<th scope="col"><span class="pp-key pp-key-10"></span>10年分位</th>' +
       '</tr></thead><tbody>' + tableRows + '</tbody></table></div>' +
-      '<p class="pp-note">分位按窗口内小于等于当前值的实际观测占比计算。至少需20个观测且首末相隔45天。价格/PE使用同日收盘点位除以非零 PE。</p></section>';
+      '<p class="pp-note">分位按窗口内小于等于当前值的实际观测占比计算。至少需20个观测且首末相隔45天，数据不足窗口长度时按已有观测计算。价格/PE使用同日收盘点位除以非零 PE。</p></section>';
     var trendSection = '<section class="pd-card pp-section"><div class="pp-head"><h3>分位走势</h3><div class="pd-ranges pp-controls" role="group" aria-label="滚动分位窗口">' +
       buttons(windows, 'pp-window', function (year) { return year === windowYears; }) + '</div></div>' +
       '<div class="pd-ranges pp-controls" role="group" aria-label="分位走势指标">' + buttons(trendFields, 'pp-series', function (key) { return selected.has(key); }) + '</div>' +
@@ -182,10 +184,9 @@
         var values = raw ? data.metrics.price.values : data.metrics[field[0]]['p' + windowYears];
         var points = values.flatMap(function (value, i) { return value == null ? [] : [[data.dates[i], value]]; });
         var line = { name: raw ? field[1] + '（右轴）' : field[1], type: 'line', data: points, showSymbol: points.length < 40, symbolSize: 4,
-          lineStyle: { color: field[2] }, itemStyle: { color: field[2] } };
+          lineStyle: { color: field[2], width: raw ? 1.2 : 1 }, itemStyle: { color: field[2] } };
         if (raw) {
           line.yAxisIndex = 1;
-          line.lineStyle.width = 1.4;
           line.tooltip = { valueFormatter: function (value) { return options.formatValue(value, 'price'); } };
         }
         return line;

@@ -80,7 +80,7 @@ test('deriveRatio：与 d 等长；缺字段全 null；空/无效 series 返回 
 function assertEmpty(out) {
   assert.deepEqual(out.dates, []);
   assert.deepEqual(Object.keys(out.metrics), KEYS);
-  for (const k of KEYS) assert.deepEqual(out.metrics[k], { values: [], p3: [], p5: [], latestIndex: -1 });
+  for (const k of KEYS) assert.deepEqual(out.metrics[k], { values: [], p3: [], p5: [], p10: [], latestIndex: -1 });
   assert.deepEqual(out.quadrants.map((q) => [q.xKey, q.yKey]), [['pe', 'amt'], ['pe', 'turn'], ['pe', 'price'], ['amt', 'turn']]);
   for (const q of out.quadrants) assert.deepEqual(q.points, []);
 }
@@ -101,6 +101,7 @@ test('build：有日期但字段全空 → 值与分位全 null，latestIndex=-1
     assert.ok(out.metrics[k].values.every((v) => v === null));
     assert.ok(out.metrics[k].p3.every((v) => v === null));
     assert.ok(out.metrics[k].p5.every((v) => v === null));
+    assert.ok(out.metrics[k].p10.every((v) => v === null));
   }
   for (const q of out.quadrants) assert.deepEqual(q.points, []);
 });
@@ -222,21 +223,28 @@ test('10 年截取：闰日锚点 2024-02-29 → 起点 2014-02-28', () => {
   assert.deepEqual(out.dates, ['2014-02-28', '2014-03-03', '2024-02-29']);
 });
 
-test('先截最近 10 年再算：截取前的历史不参与早期分位', () => {
-  // 锚点 2026-01-31 → 起点 2016-01-31。窗口前 30 个点（2015-12），窗口内 21 个点
+test('只展示最近 10 年，但滚动窗口可回看展示起点之前的历史', () => {
+  // 锚点 2026-01-31 → 展示起点 2016-01-31。起点前 30 个点（2015-12，值 1），起点后 21 个点（值 100..80）
   const pre = datesAt('2015-12-01', range(0, 29));
   const inside = datesAt('2016-02-01', range(0, 20).map((i) => i * 3));
   const d = pre.concat(inside, ['2026-01-31']);
   const pe = pre.map(() => 1).concat(range(0, 20).map((i) => 100 - i), [50]);
   const out = P.build(mk(d, { pe }), '2026-01-31');
+  // 输出只含展示区间
   assert.equal(out.dates[0], '2016-02-01');
   assert.equal(out.dates.length, 22);
-  // 窗口内第 19 个点：若混入截取前 30 点会有值，先截后只有 19 点 → null
-  assert.equal(out.metrics.pe.p3[18], null);
-  // 第 20 个点（值 81，前 19 个 100..82 均更大）→ 1/20 = 5.0；若混入前史 30 个 1 则为 31/50=62.0
-  assert.equal(out.metrics.pe.p3[19], 5);
-  // 末点 2026-01-31 与前一点相隔近 10 年，3 年窗口只剩自身 → null
+  assert.equal(out.metrics.pe.values[0], 100);
+  assert.equal(out.metrics.pe.values.length, 22);
+  // 第 19 个点（值 82）：3 年窗口含起点前 30 个 1 + 起点后 19 个 → 31/49 = 63.3（只看展示区间只有 19 点会是 null）
+  assert.equal(out.metrics.pe.p3[18], 63.3);
+  // 第 20 个点（值 81）→ 31/50 = 62.0；5 年、10 年窗口同样含起点前历史
+  assert.equal(out.metrics.pe.p3[19], 62);
+  assert.equal(out.metrics.pe.p5[19], 62);
+  assert.equal(out.metrics.pe.p10[19], 62);
+  // 末点 2026-01-31（值 50）：3/5 年窗口只剩自身 → null；10 年窗口含 2016-02-01 起的 21 点 + 自身（2015-12 已出窗）→ 1/22 = 4.5
   assert.equal(out.metrics.pe.p3[21], null);
+  assert.equal(out.metrics.pe.p5[21], null);
+  assert.equal(out.metrics.pe.p10[21], 4.5);
 });
 
 // ---------- 稀疏 / 不前填 / 最新观测 ----------
@@ -336,7 +344,7 @@ function lcg(seed) {
   return () => { x = (Math.imul(x, 1664525) + 1013904223) >>> 0; return x / 4294967296; };
 }
 
-test('随机对拍：稀疏、缺口、大量重复值下 p3/p5 与朴素实现一致', () => {
+test('随机对拍：稀疏、缺口、大量重复值下 p3/p5/p10 与朴素实现（含展示起点前历史）一致', () => {
   for (const seed of [1, 7, 42, 2026, 99991]) {
     const rnd = lcg(seed);
     const d = [];
@@ -356,13 +364,23 @@ test('随机对拍：稀疏、缺口、大量重复值下 p3/p5 与朴素实现�
     const s = mk(d, cols);
     const anchor = d[d.length - 1 - Math.floor(rnd() * 50)];
     const out = P.build(s, anchor);
-    const days = out.dates.map(toDay);
     assert.equal(out.dates[out.dates.length - 1] <= anchor, true);
+    // 朴素实现用截至锚点的全部历史（数据起于 2013，在 20 年回看内），再取展示区间（末尾 out.dates.length 个）
+    const full = d.slice(0, d.indexOf(anchor) + 1);
+    const off = full.length - out.dates.length;
+    assert.deepEqual(full.slice(off), out.dates);
+    assert.ok(off > 0, `seed ${seed} 应有展示起点前的历史`);
+    const fullDays = full.map(toDay);
+    const ratio = P.deriveRatio(s);
     for (const k of KEYS) {
       const m = out.metrics[k];
+      const src = k === 'profitExp' ? ratio : s[k];
+      const fullVals = full.map((_, i) => (typeof src[i] === 'number' && isFinite(src[i]) && !(k === 'price' && src[i] <= 0) ? src[i] : null));
       assert.equal(m.values.length, out.dates.length);
-      assert.deepEqual(m.p3, naivePct(days, m.values, 3), `seed ${seed} ${k} p3`);
-      assert.deepEqual(m.p5, naivePct(days, m.values, 5), `seed ${seed} ${k} p5`);
+      assert.deepEqual(m.values, fullVals.slice(off), `seed ${seed} ${k} values`);
+      assert.deepEqual(m.p3, naivePct(fullDays, fullVals, 3).slice(off), `seed ${seed} ${k} p3`);
+      assert.deepEqual(m.p5, naivePct(fullDays, fullVals, 5).slice(off), `seed ${seed} ${k} p5`);
+      assert.deepEqual(m.p10, naivePct(fullDays, fullVals, 10).slice(off), `seed ${seed} ${k} p10`);
       let last = -1;
       m.values.forEach((v, i) => { if (v !== null) last = i; });
       assert.equal(m.latestIndex, last);
@@ -392,12 +410,14 @@ test('真实 bundle：全部指数对齐、分位在 [0,100] 且 1 位小数、�
       assert.equal(m.values.length, out.dates.length);
       assert.equal(m.p3.length, out.dates.length);
       assert.equal(m.p5.length, out.dates.length);
-      for (const arr of [m.p3, m.p5]) {
+      assert.equal(m.p10.length, out.dates.length);
+      for (const arr of [m.p3, m.p5, m.p10]) {
         for (let i = 0; i < arr.length; i++) {
           const v = arr[i];
           if (v === null) continue;
           assert.ok(m.values[i] !== null, `${s.code} ${k} 无值处不应有分位`);
-          assert.ok(v > 0 && v <= 100, `${s.code} ${k} ${v}`);
+          // 10 年窗口约 2400 个观测，创新低时 1/2400 舍入为 0.0
+          assert.ok(v >= 0 && v <= 100, `${s.code} ${k} ${v}`);
           assert.equal(Math.round(v * 10) / 10, v);
         }
       }

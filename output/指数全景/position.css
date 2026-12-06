@@ -16,14 +16,16 @@
 .side-industry { display: grid; gap: 6px; }
 .side-industry h2 { margin: 5px 4px 0; font-size: 12px; color: var(--mut); }
 .pd-position .pp-scale {
-  display: block; min-width: 84px; height: 12px; position: relative; border-radius: 3px;
+  display: block; min-width: 84px; height: 17px; position: relative; border-radius: 3px;
   background: linear-gradient(to right, #dfeee9 20%, #edf2f6 20% 80%, #f7e8d7 80%);
 }
 .pd-position .pp-scale i, .pd-position .pp-key { width: 7px; height: 7px; border-radius: 50%; background: #2567a8; }
 .pd-position .pp-scale i { position: absolute; transform: translateX(-50%); top: 0; }
 .pd-position .pp-scale .pp-mark-5 { top: 5px; background: #996016; }
+.pd-position .pp-scale .pp-mark-10 { top: 10px; background: #b8326e; }
 .pd-position .pp-key { display: inline-block; margin-right: 4px; }
 .pd-position .pp-key-5 { background: #996016; }
+.pd-position .pp-key-10 { background: #b8326e; }
 .pd-position .pp-key-past { background: #2567a8; }
 .pd-position .pp-pair-key.has-seg .pp-key-past { background: #c4ccd4; }
 .pd-position .pp-custom, .pd-position .pp-seg { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; }

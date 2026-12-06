@@ -5,8 +5,9 @@
  *
  * 口径：
  * - 输入 series.d 为 ISO 日期（升序），各字段数组与 d 按索引对齐；非有限数一律视为无观测。
- * - build 先截取 anchor（为空取 d 的最后日期）往前 10 个日历年的历史（两端含；2-29 回退到非闰年取 2-28），
- *   再只用截取后的数据计算 3/5 年滚动历史分位。
+ * - build 输出 anchor（为空取 d 的最后日期）往前 10 个日历年的展示区间（两端含；2-29 回退到非闰年取 2-28）。
+ *   3/5/10 年滚动历史分位的窗口可回看展示起点之前的数据（计算取 anchor 往前 20 个日历年，
+ *   足够覆盖展示起点的 10 年窗口），使展示区间内每天都按完整窗口计算；数据不足窗口长度时按已有观测计算。
  * - 分位 = 窗口内有效观测中 <= 当日值的个数 / 窗口有效观测数 * 100，含观测日本身，保留 1 位小数。
  *   窗口为 [t - 365.25*年, t] 天；窗口内至少 20 个有效观测，且首末有效观测相隔 >= 45 天才给值。
  *   只在该字段当日有真实观测时给值，不前填。
@@ -28,6 +29,9 @@
   // [xKey, yKey]
   var PAIRS = [['pe', 'amt'], ['pe', 'turn'], ['pe', 'price'], ['amt', 'turn']];
   var HISTORY_YEARS = 10;
+  var WINDOWS = [3, 5, 10];
+  // 计算回看：展示区间 + 最长窗口
+  var LOOKBACK_YEARS = HISTORY_YEARS + WINDOWS[WINDOWS.length - 1];
   var DAYS_PER_YEAR = 365.25;
   var MIN_POINTS = 20;
   var MIN_SPAN_DAYS = 45;
@@ -167,7 +171,7 @@
   function emptyResult() {
     var metrics = {};
     METRIC_KEYS.forEach(function (key) {
-      metrics[key] = { values: [], p3: [], p5: [], latestIndex: -1 };
+      metrics[key] = { values: [], p3: [], p5: [], p10: [], latestIndex: -1 };
     });
     return {
       dates: [],
@@ -179,9 +183,10 @@
   /**
    * build(series, anchor)
    * anchor：'YYYY-MM-DD'；null/undefined/'' 时取数据最后日期；其他非法值抛 RangeError。
-   * 返回 {dates, metrics:{[key]:{values,p3,p5,latestIndex}}, quadrants:[{xKey,yKey,points}]}。
-   * latestIndex 是该字段截取区间内最后一个真实观测在 dates 中的位置，没有观测为 -1；
-   * 当前分位读 p3/p5[latestIndex]，日期读 dates[latestIndex]（可能早于 dates 末日）。
+   * 返回 {dates, metrics:{[key]:{values,p3,p5,p10,latestIndex}}, quadrants:[{xKey,yKey,points}]}。
+   * dates 与各数组只含展示区间（最近 10 年）；分位计算可用展示起点之前最多 10 年的观测。
+   * latestIndex 是该字段展示区间内最后一个真实观测在 dates 中的位置，没有观测为 -1；
+   * 当前分位读 p3/p5/p10[latestIndex]，日期读 dates[latestIndex]（可能早于 dates 末日）。
    * quadrants 点为 [xPct, yPct, date, xRaw, yRaw]，取两字段同一天都有 3 年分位的日期，按日期升序。
    */
   function build(series, anchor) {
@@ -210,35 +215,39 @@
     }
     var endDay = dayNumberOf(anchorParts);
     var startDay = minusYearsDay(anchorParts, HISTORY_YEARS);
+    var calcStartDay = minusYearsDay(anchorParts, LOOKBACK_YEARS);
 
-    var sel = [], days = [], dates = [];
+    // sel/days：计算区间（含回看）；off 起为展示区间
+    var sel = [], days = [], dates = [], off = -1;
     for (var k = 0; k < rows.length; k++) {
       var r = rows[k];
-      if (r.day >= startDay && r.day <= endDay) {
+      if (r.day >= calcStartDay && r.day <= endDay) {
+        if (off < 0 && r.day >= startDay) off = sel.length;
         sel.push(r.idx);
         days.push(r.day);
-        dates.push(d[r.idx]);
+        if (r.day >= startDay) dates.push(d[r.idx]);
       }
     }
-    if (!sel.length) return emptyResult();
+    if (!dates.length) return emptyResult();
 
     var ratio = deriveRatio(series);
     var metrics = {};
     METRIC_KEYS.forEach(function (key) {
       var src = key === 'profitExp' ? ratio : fieldArray(series, key);
-      var values = new Array(sel.length);
-      var latestIndex = -1;
+      var all = new Array(sel.length);
       for (var t = 0; t < sel.length; t++) {
-        values[t] = num(src[sel[t]]);
-        if (key === 'price' && values[t] <= 0) values[t] = null;
-        if (values[t] !== null) latestIndex = t;
+        all[t] = num(src[sel[t]]);
+        if (key === 'price' && all[t] <= 0) all[t] = null;
       }
-      metrics[key] = {
-        values: values,
-        p3: rollingPercentile(days, values, 3),
-        p5: rollingPercentile(days, values, 5),
-        latestIndex: latestIndex
-      };
+      var values = all.slice(off);
+      var latestIndex = -1;
+      for (var u = 0; u < values.length; u++) {
+        if (values[u] !== null) latestIndex = u;
+      }
+      metrics[key] = { values: values, latestIndex: latestIndex };
+      WINDOWS.forEach(function (years) {
+        metrics[key]['p' + years] = rollingPercentile(days, all, years).slice(off);
+      });
     });
 
     var quadrants = PAIRS.map(function (pair) {
