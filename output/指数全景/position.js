@@ -176,10 +176,12 @@
     var tableSection = '<section class="pd-card pp-section"><div class="pp-head"><div><h3>统一分位</h3>' +
       '<p>截至 ' + escape(lastDate || '—') + ' · 最近10年内的实际观测</p></div></div>' +
       '<div data-pp-table></div></section>';
-    var trendSection = '<section class="pd-card pp-section"><div class="pp-head"><h3>分位走势</h3><div class="pd-ranges pp-controls" role="group" aria-label="滚动分位窗口">' +
-      buttons(windows, 'pp-window', function (year) { return year === windowYears; }) + '</div></div>' +
+    var trendSection = '<section class="pd-card pp-section"><div class="pp-head"><h3>分位走势</h3><div class="pp-trend-tools"><div class="pd-ranges pp-controls" role="group" aria-label="滚动分位窗口">' +
+      buttons(windows, 'pp-window', function (year) { return year === windowYears; }) + '</div>' +
+      '<div class="pp-zoom-tools"><button type="button" data-pp-trend-brush aria-pressed="false">拖选加时间段</button></div></div></div>' +
       '<div class="pd-ranges pp-controls" role="group" aria-label="分位走势指标">' + buttons(trendFields, 'pp-series', function (key) { return selected.has(key); }) + '</div>' +
-      '<div class="pp-trend-plot" data-trend role="img" aria-label="所选指标的滚动分位走势"></div><p class="pp-note" data-trend-note aria-live="polite"></p></section>';
+      '<div class="pp-trend-plot" data-trend role="img" aria-label="所选指标的滚动分位走势"></div><p class="pp-note" data-trend-note aria-live="polite"></p>' +
+      '<p class="pp-seg-hint" data-pp-trend-hint aria-live="polite"></p></section>';
     container.innerHTML = segSection +
       '<section class="pd-card pp-section"><div class="pp-head"><div><h3>位置象限</h3><p>横纵轴均为3年滚动分位 · 仅配对有同日观测的数据</p></div>' +
       '<div class="pd-ranges pp-controls" role="group" aria-label="总时段">' + buttons(spans, 'pp-span', function (days) { return days === view.span; }) +
@@ -194,6 +196,8 @@
 
     var trendElement = container.querySelector('[data-trend]');
     var trendChart;
+    var trendBrushOn = false;   // 走势图是否处于「拖选加时间段」模式
+    var tradingTimes = null;    // data.dates 按时间轴同一解析得到的毫秒值，首次拖选时计算
     function drawTrend() {
       var hasRaw = selected.has(RAW_PRICE);
       var lines = trendFields.filter(function (field) { return selected.has(field[0]); }).map(function (field) {
@@ -219,12 +223,22 @@
         yAxes.push({ type: 'value', position: 'right', scale: true, splitLine: { show: false },
           axisLabel: { hideOverlap: true, formatter: function (value) { return Math.round(value).toLocaleString('zh-CN'); } } });
       }
+      // 每个有效段一块同色竖条，挂在无数据的专用系列上（不进坐标轴提示）；按列表顺序画，后加的在上层
+      var bands = view.segments.filter(function (seg) { return M.segmentStatus(seg) === 'ok'; }).map(function (seg) {
+        return [{ name: '时间段' + (seg.c + 1), xAxis: seg.from, itemStyle: { color: segColors[seg.c], opacity: 0.12 } }, { xAxis: seg.to }];
+      });
+      var bandSeries = { name: '时间段', type: 'line', data: [], silent: true, yAxisIndex: 0,
+        markArea: { silent: true, label: { position: 'insideTop', color: '#475569', fontSize: 11 }, data: bands } };
       var graph = {
         animation: false, grid: { left: 48, right: hasRaw ? 60 : 20, top: 26, bottom: 44 },
         xAxis: { type: 'time', axisLabel: { hideOverlap: true } }, yAxis: yAxes,
         tooltip: { trigger: 'axis', confine: true, valueFormatter: function (value) { return pct(value); } },
-        dataZoom: [{ type: 'inside', zoomOnMouseWheel: 'ctrl', moveOnMouseWheel: false }, { type: 'slider', height: 14, bottom: 2 }],
-        series: lines
+        dataZoom: [{ type: 'inside', zoomOnMouseWheel: 'ctrl', moveOnMouseWheel: false, disabled: trendBrushOn },
+          { type: 'slider', height: 14, bottom: 2 }],
+        // 拖选加段：隐藏工具栏 + takeGlobalCursor 触发横向刷选（同象限「框选」）；选区外系列不变暗
+        brush: { xAxisIndex: 0, outOfBrush: { colorAlpha: 1 } },
+        toolbox: { show: true, itemSize: 0, left: -9999, top: -9999, feature: { brush: { type: ['lineX'] } } },
+        series: lines.concat(bandSeries)
       };
       if (trendChart) {
         // 提示框显示时移除系列会让 ECharts 坐标轴提示报错（getDataParams），先收起提示框
@@ -233,7 +247,41 @@
         trendChart.resize();
       } else {
         trendChart = options.mountChart(trendElement, graph);
+        if (trendChart) trendChart.on('brushEnd', onTrendBrushEnd);   // 只在首次挂载时绑定一次
       }
+      if (trendChart && trendBrushOn) applyTrendBrush();   // 重绘后仍在拖选模式：重新应用
+    }
+    // 拖选模式：刷选 lineX（单选区），期间 inside 缩放不平移不缩放；退出后恢复
+    function applyTrendBrush() {
+      trendChart.dispatchAction({ type: 'takeGlobalCursor', key: 'brush',
+        brushOption: trendBrushOn ? { brushType: 'lineX', brushMode: 'single' } : { brushType: false } });
+    }
+    function setTrendBrush(on) {
+      trendBrushOn = on;
+      container.querySelector('[data-pp-trend-brush]').setAttribute('aria-pressed', String(on));
+      if (!trendChart) return;
+      trendChart.setOption({ dataZoom: [{ disabled: on }] });
+      applyTrendBrush();
+    }
+    function onTrendBrushEnd(params) {
+      var area = params && params.areas && params.areas[0];
+      var range = area && area.coordRange;
+      if (!range || range.length < 2) return;   // 单击没有选区：保持拖选模式
+      trendChart.dispatchAction({ type: 'brush', areas: [] });
+      setTrendBrush(false);
+      // 与时间轴同一解析（YYYY-MM-DD 按本地零点），避免时区差一天
+      if (!tradingTimes) tradingTimes = data.dates.map(function (d) { return +root.echarts.time.parse(d); });
+      var hint = container.querySelector('[data-pp-trend-hint]');
+      var hit = M.indexRange(tradingTimes, range[0], range[1]);
+      if (!hit) { hint.textContent = '选区内没有交易日'; return; }
+      var from = data.dates[hit.from], to = data.dates[hit.to];
+      var top = trendElement.getBoundingClientRect().top;
+      var result = tryAddSegment(from, to);
+      hint.textContent = addHintText(result, from, to);
+      if (result.status !== 'added') return;
+      // 顶部时间段面板多了一行会把走势图下推：补回滚动，走势图留在原处
+      var shift = trendElement.getBoundingClientRect().top - top;
+      if (shift) root.scrollBy(0, shift);
     }
 
     var pairCharts = [];
@@ -439,6 +487,10 @@
       });
     }
     container.addEventListener('click', function (event) {
+      if (event.target.closest('button[data-pp-trend-brush]')) {
+        setTrendBrush(!trendBrushOn);
+        return;
+      }
       var zb = event.target.closest('button[data-pp-zoom-box],button[data-pp-zoom-reset]');
       if (zb) {
         if (zb.disabled) return;
