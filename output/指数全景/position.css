@@ -68,3 +68,8 @@
 }
 
 .pd-position .pp-seg-hint { margin: 4px 0 0; min-height: 1.2em; font-size: 12px; color: var(--pd-mut); }
+.pd-position .pp-table .pp-seg-col { white-space: nowrap; text-align: right; }
+.pd-position .pp-seg-dates { display: block; font-size: 11px; font-weight: 400; color: var(--pd-mut); }
+@media (max-width: 760px) {
+  .pd-position .pp-table :is(th, td).pp-seg-col { white-space: nowrap; min-width: max-content; }
+}
