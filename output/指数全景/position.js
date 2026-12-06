@@ -33,6 +33,7 @@
     return '<svg class="pp-seg-swatch" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" fill="' + segColors[i] + '">' + segShapes[i] + '</svg>';
   }
   var windows = [[3, '近3年分位'], [5, '近5年分位']];
+  var RAW_PRICE = 'priceRaw';
   var fields = [
     ['price', '收盘点位', '#2567a8'], ['pe', '市盈率', '#996016'], ['eps', '每股盈利', '#7350a1'],
     ['amt', '成交额', '#237c74'], ['mcap', '市值', '#64748b'], ['turn', '换手率', '#a04a7a'],
@@ -125,6 +126,8 @@
       return field[0] === 'mcap' ? [field[0], options.marketCapLabel, field[2]] : field;
     });
     var names = Object.fromEntries(fieldList.map(function (field) { return field.slice(0, 2); }));
+    // 分位走势额外可叠加真实收盘价（实际点位，画在右轴，不是分位）
+    var trendFields = fieldList.concat([[RAW_PRICE, '真实收盘价', '#1f2937']]);
     var chartCards = data.quadrants.map(function (q, i) {
       var title = names[q.xKey] + ' × ' + names[q.yKey];
       return '<article class="pp-pair"><div class="pp-pair-head"><h4>' + escape(title) + '</h4><div class="pp-zoom-tools">' +
@@ -145,17 +148,19 @@
         '</span></td><td>' + pct(p3) + '</td><td>' + pct(p5) + '</td></tr>';
     }).join('');
 
-    container.innerHTML = '<section class="pd-card pp-section"><div class="pp-head"><div><h3>统一分位</h3>' +
+    // 版面顺序：位置象限 → 分位走势 → 统一分位
+    var tableSection = '<section class="pd-card pp-section"><div class="pp-head"><div><h3>统一分位</h3>' +
       '<p>截至 ' + escape(lastDate || '—') + ' · 最近10年内的实际观测</p></div></div>' +
       '<div class="pp-table-wrap" tabindex="0" role="region" aria-label="分位一览"><table class="pp-table"><thead><tr>' +
       '<th scope="col">指标</th><th scope="col">最新值</th><th scope="col">观测日期</th><th scope="col">0–100%</th>' +
       '<th scope="col"><span class="pp-key pp-key-3"></span>3年分位</th><th scope="col"><span class="pp-key pp-key-5"></span>5年分位</th>' +
       '</tr></thead><tbody>' + tableRows + '</tbody></table></div>' +
-      '<p class="pp-note">分位按窗口内小于等于当前值的实际观测占比计算。至少需20个观测且首末相隔45天。价格/PE使用同日收盘点位除以非零 PE。</p></section>' +
-      '<section class="pd-card pp-section"><div class="pp-head"><h3>分位走势</h3><div class="pd-ranges pp-controls" role="group" aria-label="滚动分位窗口">' +
+      '<p class="pp-note">分位按窗口内小于等于当前值的实际观测占比计算。至少需20个观测且首末相隔45天。价格/PE使用同日收盘点位除以非零 PE。</p></section>';
+    var trendSection = '<section class="pd-card pp-section"><div class="pp-head"><h3>分位走势</h3><div class="pd-ranges pp-controls" role="group" aria-label="滚动分位窗口">' +
       buttons(windows, 'pp-window', function (year) { return year === windowYears; }) + '</div></div>' +
-      '<div class="pd-ranges pp-controls" role="group" aria-label="分位走势指标">' + buttons(fieldList, 'pp-series', function (key) { return selected.has(key); }) + '</div>' +
-      '<div class="pp-trend-plot" data-trend role="img" aria-label="所选指标的滚动分位走势"></div><p class="pp-note" data-trend-note aria-live="polite"></p></section>' +
+      '<div class="pd-ranges pp-controls" role="group" aria-label="分位走势指标">' + buttons(trendFields, 'pp-series', function (key) { return selected.has(key); }) + '</div>' +
+      '<div class="pp-trend-plot" data-trend role="img" aria-label="所选指标的滚动分位走势"></div><p class="pp-note" data-trend-note aria-live="polite"></p></section>';
+    container.innerHTML =
       '<section class="pd-card pp-section"><div class="pp-head"><div><h3>位置象限</h3><p>横纵轴均为3年滚动分位 · 仅配对有同日观测的数据</p></div>' +
       '<div class="pd-ranges pp-controls" role="group" aria-label="总时段">' + buttons(spans, 'pp-span', function (days) { return days === view.span; }) +
       '</div></div><div class="pp-custom" data-pp-custom-row' + (view.span === 'custom' ? '' : ' hidden') + '><span class="pp-seg-name">总时段</span>' +
@@ -165,31 +170,48 @@
       '<div class="pp-segs" data-pp-segs role="group" aria-label="高亮时间段">' + segPanelHtml() + '</div>' +
       '<p class="pp-seg-hint" data-pp-seg-hint aria-live="polite"></p>' +
       '<div class="pp-note pp-pair-key" data-pp-key><span><i class="pp-key pp-key-past"></i><span data-pp-past-text>过去位置</span></span>' +
-      '<span><i class="pp-key pp-key-5"></i>总时段内最后一次同日观测</span></div><div class="pp-pairs">' + chartCards + '</div></section>';
+      '<span><i class="pp-key pp-key-5"></i>总时段内最后一次同日观测</span></div><div class="pp-pairs">' + chartCards + '</div></section>' +
+      trendSection + tableSection;
 
     var trendElement = container.querySelector('[data-trend]');
     var trendChart;
     function drawTrend() {
-      var lines = fieldList.filter(function (field) { return selected.has(field[0]); }).map(function (field) {
-        var values = data.metrics[field[0]]['p' + windowYears];
+      var hasRaw = selected.has(RAW_PRICE);
+      var lines = trendFields.filter(function (field) { return selected.has(field[0]); }).map(function (field) {
+        var raw = field[0] === RAW_PRICE;
+        var values = raw ? data.metrics.price.values : data.metrics[field[0]]['p' + windowYears];
         var points = values.flatMap(function (value, i) { return value == null ? [] : [[data.dates[i], value]]; });
-        return { name: field[1], type: 'line', data: points, showSymbol: points.length < 40, symbolSize: 4,
+        var line = { name: raw ? field[1] + '（右轴）' : field[1], type: 'line', data: points, showSymbol: points.length < 40, symbolSize: 4,
           lineStyle: { color: field[2] }, itemStyle: { color: field[2] } };
+        if (raw) {
+          line.yAxisIndex = 1;
+          line.lineStyle.width = 1.4;
+          line.tooltip = { valueFormatter: function (value) { return options.formatValue(value, 'price'); } };
+        }
+        return line;
       });
       var missing = lines.filter(function (line) { return !line.data.length; }).map(function (line) { return line.name; });
       container.querySelector('[data-trend-note]').textContent = !lines.length ? '请选择要显示的指标。' :
-        missing.length ? '当前窗口样本不足：' + missing.join('、') + '。' : '曲线连接已观测分位，悬停可查看日期和分位。';
+        missing.length ? '当前窗口样本不足：' + missing.join('、') + '。' :
+        '曲线连接已观测分位，悬停可查看日期和分位。' + (hasRaw ? '真实收盘价为实际点位，看右轴。' : '');
       trendElement.hidden = lines.length === missing.length;
       if (trendElement.hidden) return;
+      var yAxes = [percentAxis('')];
+      if (hasRaw) {
+        yAxes.push({ type: 'value', position: 'right', scale: true, splitLine: { show: false },
+          axisLabel: { hideOverlap: true, formatter: function (value) { return Math.round(value).toLocaleString('zh-CN'); } } });
+      }
       var graph = {
-        animation: false, grid: { left: 48, right: 20, top: 26, bottom: 44 },
-        xAxis: { type: 'time', axisLabel: { hideOverlap: true } }, yAxis: percentAxis(''),
+        animation: false, grid: { left: 48, right: hasRaw ? 60 : 20, top: 26, bottom: 44 },
+        xAxis: { type: 'time', axisLabel: { hideOverlap: true } }, yAxis: yAxes,
         tooltip: { trigger: 'axis', confine: true, valueFormatter: function (value) { return pct(value); } },
         dataZoom: [{ type: 'inside', zoomOnMouseWheel: 'ctrl', moveOnMouseWheel: false }, { type: 'slider', height: 14, bottom: 2 }],
         series: lines
       };
       if (trendChart) {
-        trendChart.setOption(graph, { replaceMerge: ['series'] });
+        // 提示框显示时移除系列会让 ECharts 坐标轴提示报错（getDataParams），先收起提示框
+        trendChart.dispatchAction({ type: 'hideTip' });
+        trendChart.setOption(graph, { replaceMerge: ['series', 'yAxis'] });
         trendChart.resize();
       } else {
         trendChart = options.mountChart(trendElement, graph);
@@ -356,7 +378,8 @@
               (view.segments.length >= M.MAX_SEGMENTS ? '<br>已满 6 个时间段，删除一个后可点击加入' : '<br>点击：加入前后15个交易日为时间段');
           } },
           dataZoom: zoomOption(i),
-          toolbox: { show: true, itemSize: 0, left: -9999, top: -9999, feature: { dataZoom: { filterMode: 'none', xAxisIndex: 0, yAxisIndex: 0 } } },
+          toolbox: { show: true, itemSize: 0, left: -9999, top: -9999, feature: { dataZoom: { filterMode: 'none', xAxisIndex: 0, yAxisIndex: 0,
+            brushStyle: { color: 'rgba(37, 103, 168, 0.2)', borderColor: '#2567a8', borderWidth: 1 } } } },
           series: series
         };
         if (pairCharts[i]) {
