@@ -11,7 +11,11 @@
 .pd-position .pp-table th, .pd-position .pp-table td { padding: 7px 8px; border-bottom: 1px solid var(--pd-border); text-align: right; white-space: nowrap; }
 .pd-position .pp-table thead th { color: var(--pd-mut); font-size: 12px; }
 .pd-position .pp-table th:first-child { text-align: left; }
+/* 指标名列固定在左侧：段列多时横向滑动仍能看到指标名 */
+.pd-position .pp-table th:first-child { position: sticky; left: 0; z-index: 1; background: var(--pd-card); }
 .pd-position .pp-source { display: block; color: var(--pd-mut); font-size: 11px; }
+/* 桌面观测日期列的来源：定宽换行，不再把该列撑到近 300px；段列多时也不会被挤成很多行 */
+.pd-position .pp-table td > .pp-source { width: 14em; margin-left: auto; white-space: normal; }
 .pd-position .pp-mobile-observation { display: none; }
 .side-industry { display: grid; gap: 6px; }
 .side-industry h2 { margin: 5px 4px 0; font-size: 12px; color: var(--mut); }
@@ -37,6 +41,7 @@
 .pd-position .pp-seg-swatch { flex: none; }
 .pd-position input[type="date"] { min-height: 32px; padding: 2px 6px; border: 1px solid var(--pd-border); border-radius: 6px; font: inherit; background: #fff; color: inherit; }
 .pd-position .pp-seg-status { color: #b3402f; font-size: 12px; }
+.pd-position .pp-seg-status.is-note { color: var(--pd-mut); }
 .pd-position .pp-seg button { min-height: 32px; padding: 2px 10px; border: 1px solid var(--pd-border); border-radius: 6px; background: #fff; cursor: pointer; font: inherit; }
 .pd-position .pp-seg-add { min-height: 32px; padding: 2px 12px; border: 1px dashed var(--pd-primary); border-radius: 6px; background: #fff; color: var(--pd-primary); cursor: pointer; font: inherit; }
 .pd-position .pp-seg-add:disabled { opacity: .45; cursor: not-allowed; }
@@ -55,7 +60,8 @@
 @media (max-width: 760px) {
   .pd-position .pp-pairs { grid-template-columns: minmax(0, 1fr); }
   .pd-position .pp-section { padding: 12px; }
-  .pd-position .pp-table { min-width: 0; }
+  /* 有段列时表格按段列数加宽：原有列保持无段时的宽度，段列向右滑出（148px 放得下表头日期与「100.0% (100–100)」） */
+  .pd-position .pp-table { min-width: calc(100% + var(--pp-seg-n, 0) * 148px); }
   .pd-position .pp-table :is(th, td) { padding: 6px 4px; white-space: normal; }
   .pd-position .pp-table :is(th, td):nth-child(3), .pd-position .pp-table :is(th, td):nth-child(4) { display: none; }
   .pd-position .pp-mobile-observation { display: block; font-size: 11px; color: var(--pd-mut); }
@@ -70,7 +76,4 @@
 .pd-position .pp-seg-hint { margin: 4px 0 0; min-height: 1.2em; font-size: 12px; color: var(--pd-mut); }
 .pd-position .pp-table .pp-seg-col { white-space: nowrap; text-align: right; }
 .pd-position .pp-seg-dates { display: block; font-size: 11px; font-weight: 400; color: var(--pd-mut); }
-@media (max-width: 760px) {
-  .pd-position .pp-table :is(th, td).pp-seg-col { white-space: nowrap; min-width: max-content; }
-}
 .pd-position .pp-trend-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
