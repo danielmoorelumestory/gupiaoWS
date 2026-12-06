@@ -224,13 +224,14 @@
           axisLabel: { hideOverlap: true, formatter: function (value) { return Math.round(value).toLocaleString('zh-CN'); } } });
       }
       // 每个有效段一块同色竖条，挂在无数据的专用系列上（不进坐标轴提示）；按列表顺序画，后加的在上层。
-      // 竖条整体在指标线之下（z 低于线），顶部标签按色槽错开一行，相邻段在全貌下不叠字
+      // 竖条连同标签画在指标线之上（见下方顶层 markArea.z），标签加白底，按色槽错开一行，相邻段在全貌下不叠字
       var bands = view.segments.filter(function (seg) { return M.segmentStatus(seg) === 'ok'; }).map(function (seg) {
         return [{ name: '时间段' + (seg.c + 1), xAxis: seg.from, itemStyle: { color: segColors[seg.c], opacity: 0.12 },
           label: { offset: [0, seg.c * 13] } }, { xAxis: seg.to }];
       });
-      var bandSeries = { name: '时间段', type: 'line', data: [], silent: true, yAxisIndex: 0, z: 1,
-        markArea: { silent: true, z: 1, label: { position: 'insideTop', color: '#475569', fontSize: 11 }, data: bands } };
+      var bandSeries = { name: '时间段', type: 'line', data: [], silent: true, yAxisIndex: 0,
+        markArea: { silent: true, label: { position: 'insideTop', color: '#475569', fontSize: 11,
+          backgroundColor: 'rgba(255,255,255,0.8)', padding: [1, 3] }, data: bands } };
       var graph = {
         animation: false, grid: { left: 48, right: hasRaw ? 60 : 20, top: 26, bottom: 44 },
         xAxis: { type: 'time', axisLabel: { hideOverlap: true } }, yAxis: yAxes,
@@ -241,6 +242,8 @@
         brush: { xAxisIndex: 0, outOfBrush: { colorAlpha: 1 },
           brushStyle: { color: 'rgba(37, 103, 168, 0.2)', borderColor: '#2567a8', borderWidth: 1 } },
         toolbox: { show: true, itemSize: 0, left: -9999, top: -9999, feature: { brush: { type: ['lineX'] } } },
+        // markArea 的层级只认顶层组件的 z（系列级 z 无效，且只在图表初始化时读取）：放到指标线（z 3）之上
+        markArea: { z: 4 },
         series: lines.concat(bandSeries)
       };
       if (trendChart) {
