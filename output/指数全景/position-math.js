@@ -335,6 +335,34 @@
     return { from: dates[Math.max(0, i - n)], to: dates[Math.min(dates.length - 1, i + n)] };
   }
 
+  /** 闭区间 [from, to] 内的分位统计：末个非空分位及日期、区间最小/最大；段无效或区间内无数据返回 null。dates 升序。 */
+  function segmentStat(dates, pcts, from, to) {
+    if (!Array.isArray(dates) || !Array.isArray(pcts)) return null;
+    if (segmentStatus({ from: from, to: to }) !== 'ok') return null;
+    var end = null, endDate = null, min = Infinity, max = -Infinity;
+    for (var i = 0; i < dates.length; i++) {
+      if (dates[i] < from) continue;
+      if (dates[i] > to) break;
+      var v = pcts[i];
+      if (typeof v !== 'number' || !isFinite(v)) continue;
+      end = v; endDate = dates[i];
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+    return end === null ? null : { end: end, endDate: endDate, min: min, max: max };
+  }
+
+  /** 把两个时间戳（顺序不限）换成升序 times 中的首末下标；范围内没有点返回 null。 */
+  function indexRange(times, a, b) {
+    if (!Array.isArray(times) || !times.length) return null;
+    var lo = Math.min(a, b), hi = Math.max(a, b), from = -1, to = -1;
+    for (var i = 0; i < times.length; i++) {
+      if (from < 0 && times[i] >= lo) from = i;
+      if (times[i] <= hi) to = i;
+    }
+    return from < 0 || to < 0 || from > to ? null : { from: from, to: to };
+  }
+
   /** 校验本地存储里读出的视图状态，非法部分回落默认值。 */
   function normalizeView(raw) {
     var o = raw && typeof raw === 'object' ? raw : {};
@@ -371,6 +399,8 @@
     clipPoints: clipPoints,
     segmentStatus: segmentStatus,
     normalizeView: normalizeView,
-    tradingWindow: tradingWindow
+    tradingWindow: tradingWindow,
+    segmentStat: segmentStat,
+    indexRange: indexRange
   };
 });

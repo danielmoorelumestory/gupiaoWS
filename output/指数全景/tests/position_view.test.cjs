@@ -85,3 +85,28 @@ test('tradingWindow', () => {
   assert.equal(M.tradingWindow([], '2024-02-01', 15), null);
   assert.equal(M.tradingWindow(days, 'bad', 15), null);
 });
+
+test('segmentStat', () => {
+  const dates = ['2024-01-02', '2024-01-03', '2024-01-04', '2024-01-05', '2024-01-08'];
+  const pcts = [10, null, 30.5, 20, 50];
+  assert.deepEqual(M.segmentStat(dates, pcts, '2024-01-03', '2024-01-05'), { end: 20, endDate: '2024-01-05', min: 20, max: 30.5 });
+  assert.deepEqual(M.segmentStat(dates, pcts, '2024-01-01', '2024-12-31'), { end: 50, endDate: '2024-01-08', min: 10, max: 50 });
+  assert.deepEqual(M.segmentStat(dates, pcts, '2024-01-02', '2024-01-03'), { end: 10, endDate: '2024-01-02', min: 10, max: 10 });
+  assert.equal(M.segmentStat(dates, pcts, '2024-01-03', '2024-01-03'), null);
+  assert.equal(M.segmentStat(dates, pcts, '2024-01-06', '2024-01-07'), null);
+  assert.equal(M.segmentStat(dates, pcts, '2024-01-05', '2024-01-03'), null);
+  assert.equal(M.segmentStat(dates, pcts, '', '2024-01-05'), null);
+  assert.equal(M.segmentStat([], [], '2024-01-01', '2024-12-31'), null);
+});
+
+test('indexRange', () => {
+  const t = [100, 200, 300, 400];
+  assert.deepEqual(M.indexRange(t, 150, 350), { from: 1, to: 2 });
+  assert.deepEqual(M.indexRange(t, 100, 400), { from: 0, to: 3 });
+  assert.deepEqual(M.indexRange(t, 350, 150), { from: 1, to: 2 });
+  assert.deepEqual(M.indexRange(t, 200, 200), { from: 1, to: 1 });
+  assert.equal(M.indexRange(t, 210, 290), null);
+  assert.equal(M.indexRange(t, 0, 50), null);
+  assert.equal(M.indexRange(t, 450, 500), null);
+  assert.equal(M.indexRange([], 0, 10), null);
+});
