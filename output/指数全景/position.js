@@ -209,6 +209,33 @@
     var trendChart;
     var trendBrushOn = false;   // 走势图是否处于「拖选加时间段」模式
     var tradingTimes = null;    // data.dates 按时间轴同一解析得到的毫秒值，首次拖选时计算
+    // 拖选模式下在坐标系里的一次手势：记起点与最后位置。松手后图表没给出选区（单击或移动太短，
+    // ECharts 当作单击、不发 brushEnd）就提示怎么选；手机上竖向为主的手势当作想滚动页面，不加段
+    var gesture = null;
+    var NO_RANGE_HINT = '没有选出范围：请横向拖长一些（可拖出坐标系），或先放大再选';
+    var VERTICAL_HINT = '竖向滑动不加时间段，请横向拖动';
+    function isVertical(g) { return g.touch && Math.abs(g.y - g.y0) > Math.abs(g.x - g.x0); }
+    trendElement.addEventListener('pointerdown', function (e) {
+      if (!trendBrushOn || !trendChart || !e.isPrimary) return;
+      var box = trendElement.getBoundingClientRect();
+      if (!trendChart.containPixel({ gridIndex: 0 }, [e.clientX - box.left, e.clientY - box.top])) return;   // 滑块等不算
+      var g = gesture = { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, touch: e.pointerType === 'touch', ranged: false };
+      function move(ev) { if (ev.pointerId === e.pointerId) { g.x = ev.clientX; g.y = ev.clientY; } }
+      function up(ev) {
+        if (ev.pointerId !== e.pointerId) return;
+        window.removeEventListener('pointermove', move, true);
+        window.removeEventListener('pointerup', up, true);
+        window.removeEventListener('pointercancel', up, true);
+        setTimeout(function () {   // 同一次松手里图表若给出选区，onTrendBrushEnd 已处理
+          if (gesture !== g || g.ranged || !trendBrushOn) return;
+          gesture = null;
+          container.querySelector('[data-pp-trend-hint]').textContent = isVertical(g) ? VERTICAL_HINT : NO_RANGE_HINT;
+        }, 50);
+      }
+      window.addEventListener('pointermove', move, true);
+      window.addEventListener('pointerup', up, true);
+      window.addEventListener('pointercancel', up, true);
+    }, true);
     function drawTrend() {
       var hasRaw = selected.has(RAW_PRICE);
       var lines = trendFields.filter(function (field) { return selected.has(field[0]); }).map(function (field) {
@@ -290,21 +317,24 @@
       trendChart.setOption({ dataZoom: [trendPanOption()] });
       applyTrendBrush();
     }
-    var MIN_BRUSH_PX = 10;   // 选区窄于此视同没有选区（手机竖滑时手指的横向抖动）
     function onTrendBrushEnd(params) {
       var area = params && params.areas && params.areas[0];
       var range = area && area.coordRange;
-      if (!range || range.length < 2) return;   // 单击没有选区：保持拖选模式
-      var width = Math.abs(trendChart.convertToPixel({ xAxisIndex: 0 }, range[1]) - trendChart.convertToPixel({ xAxisIndex: 0 }, range[0]));
+      var tip = container.querySelector('[data-pp-trend-hint]');
+      var g = gesture;
+      gesture = null;
+      if (g) g.ranged = true;
+      if (!range || range.length < 2) { tip.textContent = NO_RANGE_HINT; return; }
       trendChart.dispatchAction({ type: 'brush', areas: [] });
-      if (width < MIN_BRUSH_PX) return;   // 太窄当作没有选区：已清掉选区，保持拖选模式，不加段
+      // 手机上竖向为主的滑动（手指横向抖出的窄选区）不加段，保持拖选模式；
+      // 选区宽窄不设下限：全貌下近一个月只有几个像素，拖出坐标系的部分按边缘算，照样加段
+      if (g && isVertical(g)) { tip.textContent = VERTICAL_HINT; return; }
       setTrendBrush(false);
       // 与时间轴同一解析（YYYY-MM-DD 按本地零点），避免时区差一天
       if (!tradingTimes) tradingTimes = data.dates.map(function (d) { return +root.echarts.time.parse(d); });
-      var hint = container.querySelector('[data-pp-trend-hint]');
       var hit = M.indexRange(tradingTimes, range[0], range[1]);
-      if (!hit) { hint.textContent = '选区内没有交易日'; return; }
-      addSegmentKeepingPlace(data.dates[hit.from], data.dates[hit.to], trendElement, hint);
+      if (!hit) { tip.textContent = '选区内没有交易日'; return; }
+      addSegmentKeepingPlace(data.dates[hit.from], data.dates[hit.to], trendElement, tip);
     }
 
     var pairCharts = [];
