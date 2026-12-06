@@ -223,20 +223,23 @@
         yAxes.push({ type: 'value', position: 'right', scale: true, splitLine: { show: false },
           axisLabel: { hideOverlap: true, formatter: function (value) { return Math.round(value).toLocaleString('zh-CN'); } } });
       }
-      // 每个有效段一块同色竖条，挂在无数据的专用系列上（不进坐标轴提示）；按列表顺序画，后加的在上层
+      // 每个有效段一块同色竖条，挂在无数据的专用系列上（不进坐标轴提示）；按列表顺序画，后加的在上层。
+      // 竖条整体在指标线之下（z 低于线），顶部标签按色槽错开一行，相邻段在全貌下不叠字
       var bands = view.segments.filter(function (seg) { return M.segmentStatus(seg) === 'ok'; }).map(function (seg) {
-        return [{ name: '时间段' + (seg.c + 1), xAxis: seg.from, itemStyle: { color: segColors[seg.c], opacity: 0.12 } }, { xAxis: seg.to }];
+        return [{ name: '时间段' + (seg.c + 1), xAxis: seg.from, itemStyle: { color: segColors[seg.c], opacity: 0.12 },
+          label: { offset: [0, seg.c * 13] } }, { xAxis: seg.to }];
       });
-      var bandSeries = { name: '时间段', type: 'line', data: [], silent: true, yAxisIndex: 0,
-        markArea: { silent: true, label: { position: 'insideTop', color: '#475569', fontSize: 11 }, data: bands } };
+      var bandSeries = { name: '时间段', type: 'line', data: [], silent: true, yAxisIndex: 0, z: 1,
+        markArea: { silent: true, z: 1, label: { position: 'insideTop', color: '#475569', fontSize: 11 }, data: bands } };
       var graph = {
         animation: false, grid: { left: 48, right: hasRaw ? 60 : 20, top: 26, bottom: 44 },
         xAxis: { type: 'time', axisLabel: { hideOverlap: true } }, yAxis: yAxes,
         tooltip: { trigger: 'axis', confine: true, valueFormatter: function (value) { return pct(value); } },
-        dataZoom: [{ type: 'inside', zoomOnMouseWheel: 'ctrl', moveOnMouseWheel: false, disabled: trendBrushOn },
+        dataZoom: [Object.assign({ type: 'inside', zoomOnMouseWheel: 'ctrl', moveOnMouseWheel: false }, trendPanOption()),
           { type: 'slider', height: 14, bottom: 2 }],
-        // 拖选加段：隐藏工具栏 + takeGlobalCursor 触发横向刷选（同象限「框选」）；选区外系列不变暗
-        brush: { xAxisIndex: 0, outOfBrush: { colorAlpha: 1 } },
+        // 拖选加段：隐藏工具栏 + takeGlobalCursor 触发横向刷选（同象限「框选」，选区框同色）；选区外系列不变暗
+        brush: { xAxisIndex: 0, outOfBrush: { colorAlpha: 1 },
+          brushStyle: { color: 'rgba(37, 103, 168, 0.2)', borderColor: '#2567a8', borderWidth: 1 } },
         toolbox: { show: true, itemSize: 0, left: -9999, top: -9999, feature: { brush: { type: ['lineX'] } } },
         series: lines.concat(bandSeries)
       };
@@ -251,7 +254,11 @@
       }
       if (trendChart && trendBrushOn) applyTrendBrush();   // 重绘后仍在拖选模式：重新应用
     }
-    // 拖选模式：刷选 lineX（单选区），期间 inside 缩放不平移不缩放；退出后恢复
+    // 拖选模式：刷选 lineX（单选区）。期间只关掉 inside 的拖动平移（及其 preventDefault），
+    // Ctrl 滚轮/触控板捏合仍缩放图表，不落到浏览器缩放整页；退出后恢复
+    function trendPanOption() {
+      return { moveOnMouseMove: !trendBrushOn, preventDefaultMouseMove: !trendBrushOn };
+    }
     function applyTrendBrush() {
       trendChart.dispatchAction({ type: 'takeGlobalCursor', key: 'brush',
         brushOption: trendBrushOn ? { brushType: 'lineX', brushMode: 'single' } : { brushType: false } });
@@ -260,7 +267,7 @@
       trendBrushOn = on;
       container.querySelector('[data-pp-trend-brush]').setAttribute('aria-pressed', String(on));
       if (!trendChart) return;
-      trendChart.setOption({ dataZoom: [{ disabled: on }] });
+      trendChart.setOption({ dataZoom: [trendPanOption()] });
       applyTrendBrush();
     }
     function onTrendBrushEnd(params) {
