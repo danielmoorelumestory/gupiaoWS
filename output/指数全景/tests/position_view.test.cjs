@@ -31,7 +31,9 @@ test('segmentStatus', () => {
 });
 
 test('normalizeView', () => {
-  const def = { span: 1096, custom: { from: '', to: '' }, segments: [] };
+  const def = { span: 1096, custom: { from: '', to: '' }, segments: [], freq: 'day' };
+  assert.equal(M.normalizeView({ freq: 'week' }).freq, 'week');
+  assert.equal(M.normalizeView({ freq: 'month' }).freq, 'day');
   assert.deepEqual(M.normalizeView(null), def);
   assert.deepEqual(M.normalizeView('x'), def);
   assert.deepEqual(M.normalizeView({ span: 7 }), def);

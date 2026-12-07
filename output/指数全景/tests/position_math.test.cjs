@@ -273,6 +273,118 @@ test('稀疏字段：只在真实观测日给分位，不前填；latestIndex �
   assert.equal(out.metrics.price.p3[45], 100);
 });
 
+// ---------- 周频 PE 按收盘价估算 ----------
+test('周频 PE：两次实测之间的交易日按最近实测值随收盘价同比例估算，est 标出估算日，参与分位', () => {
+  // 日频 price 60 天；pe 每 7 天一个实测（0,7,…,56），声明周频
+  const d = datesAt('2025-01-01', range(0, 59));
+  const price = d.map((_, i) => 100 + i);
+  const pe = d.map((_, i) => (i % 7 === 0 ? 20 + (i % 3) : null));
+  const s = mk(d, { price, pe });
+  s.sources = { pe: { frequency: 'weekly' } };
+  const out = P.build(s);
+  const m = out.metrics.pe;
+  const expect = d.map((_, i) => {
+    if (pe[i] !== null) return pe[i];
+    if (i > 56) return null;                    // 最后一次实测之后不往外推
+    const a = i - (i % 7);                      // 最近一次实测
+    return pe[a] * price[i] / price[a];
+  });
+  assert.deepEqual(m.values, expect);
+  assert.deepEqual(m.est, d.map((_, i) => pe[i] === null && i <= 56));
+  assert.equal(m.latestIndex, 56);              // 最新值仍是实测
+  // 估算日参与滚动分位：与朴素实现对拍
+  assert.deepEqual(m.p3, naivePct(d.map(toDay), expect, 3));
+  // 价格/PE 只用实测 PE，估算日为空
+  assert.deepEqual(out.metrics.profitExp.values, d.map((_, i) => (pe[i] === null ? null : price[i] / pe[i])));
+  // 象限 x 原值取估算值
+  const peAmt = P.build(Object.assign(mk(d, { price, pe, amt: price }), { sources: s.sources })).quadrants[0];
+  const p = peAmt.points.find((pt) => pt[2] === d[50]);
+  assert.equal(p[3], expect[50]);
+});
+
+test('周频 PE：两次实测相隔超过 16 天不估算；当天无收盘价的实测不作估算起点', () => {
+  // 实测在 0、17、30、44；30 当天无收盘价
+  const d = datesAt('2025-01-01', range(0, 49));
+  const price = d.map((_, i) => (i === 30 ? null : 50 + i));
+  const pe = d.map((_, i) => ([0, 17, 30, 44].includes(i) ? 10 + i : null));
+  const s = mk(d, { price, pe });
+  s.availability = { pe: { frequency: 'weekly' } };   // 没有 sources 时看 availability
+  const m = P.build(s).metrics.pe;
+  for (let i = 1; i <= 16; i++) assert.equal(m.values[i], null, '0→17 相隔 17 天：' + i);
+  for (let i = 18; i <= 29; i++) assert.equal(m.values[i], pe[17] * price[i] / price[17], '17→30 相隔 13 天：' + i);
+  assert.equal(m.values[30], pe[30]);
+  // 31–43 的估算起点只能是 17（30 无收盘价），17→44 相隔 27 天 > 16
+  for (let i = 31; i <= 43; i++) assert.equal(m.values[i], null, '17→44 相隔 27 天：' + i);
+  for (let i = 45; i <= 49; i++) assert.equal(m.values[i], null);
+  assert.equal(m.est.filter(Boolean).length, 12);
+});
+
+test('周频 PE：未声明周频（日频或无声明）时不估算，也没有 est', () => {
+  const d = datesAt('2025-01-01', range(0, 59));
+  const price = d.map((_, i) => 100 + i);
+  const pe = d.map((_, i) => (i % 7 === 0 ? 20 : null));
+  for (const extra of [{}, { sources: { pe: { frequency: 'daily' } } }, { sources: { price: { frequency: 'weekly' } } }]) {
+    const out = P.build(Object.assign(mk(d, { price, pe }), extra));
+    assert.deepEqual(out.metrics.pe.values, pe);
+    assert.equal(out.metrics.pe.est, undefined);
+    assert.equal(out.weekly, undefined);        // 没有按周结果，页面不出按天/按周开关
+  }
+});
+
+test('周频 PE 另给按周结果 weekly：只取 PE 实测日，日频字段只留这些日子的值，非日频字段照旧，不估算', () => {
+  // 210 天（30 个周点，够 20 个观测的门槛）：price/amt 日频；pe 每 7 天一个实测（0,7,…,203），63 当天无收盘价；eps 周频但落在另一天（i%7===3）
+  const d = datesAt('2025-01-01', range(0, 209));
+  const price = d.map((_, i) => (i === 63 ? null : 100 + ((i * 37) % 23)));
+  const amt = d.map((_, i) => 1000 + ((i * 11) % 17));
+  const pe = d.map((_, i) => (i % 7 === 0 ? 20 + (i % 5) : null));
+  const eps = d.map((_, i) => (i % 7 === 3 ? 1 + i / 100 : null));
+  const s = mk(d, { price, amt, pe, eps });
+  s.sources = { price: { frequency: 'daily' }, amt: { frequency: 'daily' }, pe: { frequency: 'weekly' }, eps: { frequency: 'weekly' } };
+  const out = P.build(s);
+  const w = out.weekly;
+  assert.ok(w);
+  assert.equal(w.weekly, undefined);
+  const keep = range(0, 209).filter((i) => pe[i] !== null || eps[i] !== null);
+  assert.deepEqual(w.dates, keep.map((i) => d[i]));
+  const isPe = (i) => pe[i] !== null;
+  assert.deepEqual(w.metrics.pe.values, keep.map((i) => pe[i]));
+  assert.equal(w.metrics.pe.est, undefined);    // 按周不估算
+  assert.deepEqual(w.metrics.price.values, keep.map((i) => (isPe(i) ? price[i] : null)));
+  assert.deepEqual(w.metrics.amt.values, keep.map((i) => (isPe(i) ? amt[i] : null)));
+  assert.deepEqual(w.metrics.eps.values, keep.map((i) => eps[i]));   // 周频字段原样保留
+  // 分位按取样后的序列计算
+  const wd = keep.map((i) => toDay(d[i]));
+  assert.deepEqual(w.metrics.amt.p3, naivePct(wd, w.metrics.amt.values, 3));
+  assert.deepEqual(w.metrics.pe.p3, naivePct(wd, w.metrics.pe.values, 3));
+  // 价格/PE 由同日收盘与实测 PE 派生；63 无收盘价
+  assert.deepEqual(w.metrics.profitExp.values, keep.map((i) => (isPe(i) && price[i] !== null ? price[i] / pe[i] : null)));
+  // 象限点只落在 PE 实测日（pe×amt），amt×turn 无 turn 为空
+  const peAmt = w.quadrants[0];
+  assert.ok(peAmt.points.length > 0);
+  assert.ok(peAmt.points.every((pt) => isPe(d.indexOf(pt[2]))));
+  // 按天结果不受影响：仍是估算后的逐日序列
+  assert.equal(out.dates.length, 210);
+  assert.ok(out.metrics.pe.est.some(Boolean));
+});
+
+test('按周结果与按天用同一锚点：数据末日不是 PE 实测日时，展示区间的 10 年起点相同', () => {
+  // 11 年日频 price，pe 每 7 天；末日不是 PE 日。按周若以自己的末个 PE 日为锚，10 年起点会提前
+  const d = datesAt('2015-01-01', range(0, 4020));
+  const price = d.map((_, i) => 100 + (i % 50));
+  const pe = d.map((_, i) => (i % 7 === 0 && i < 4015 ? 20 + (i % 9) : null));
+  const s = mk(d, { price, pe });
+  s.sources = { price: { frequency: 'daily' }, pe: { frequency: 'weekly' } };
+  const out = P.build(s);
+  const startDay = toDay(out.dates[0]);
+  const firstWeek = out.weekly.dates[0];
+  assert.ok(toDay(firstWeek) >= startDay);
+  assert.ok(toDay(firstWeek) - startDay < 7);
+  // 指定锚点时两者都用它
+  const a = P.build(s, '2024-06-30');
+  assert.ok(a.weekly.dates[a.weekly.dates.length - 1] <= '2024-06-30');
+  assert.ok(toDay(a.weekly.dates[0]) - toDay(a.dates[0]) < 7 && toDay(a.weekly.dates[0]) >= toDay(a.dates[0]));
+});
+
 // ---------- 价格/PE ----------
 test('profitExp：等于同日 price/pe，负 PE 保留，并计算滚动分位', () => {
   const d = datesAt('2025-01-01', range(0, 24).map((i) => i * 3));

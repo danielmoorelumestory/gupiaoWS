@@ -11,6 +11,12 @@
  * - 分位 = 窗口内有效观测中 <= 当日值的个数 / 窗口有效观测数 * 100，含观测日本身，保留 1 位小数。
  *   窗口为 [t - 365.25*年, t] 天；窗口内至少 20 个有效观测，且首末有效观测相隔 >= 45 天才给值。
  *   只在该字段当日有真实观测时给值，不前填。
+ * - 例外：来源声明 PE 为周频（sources.pe 或 availability.pe 的 frequency 为 weekly）时，两次实测之间的交易日
+ *   按最近一次实测值随收盘价同比例估算（PE_t = PE_a × 收盘_t ÷ 收盘_a，即假设盈利在两次实测间不变），
+ *   估算值参与分位，metrics.pe.est 标出估算日。估算起点当天须有收盘价；两次实测相隔超过 16 天
+ *   （春节长假最长 15 天）不估算；最后一次实测之后不往外推，最新值仍是实测。价格/PE 只用实测 PE。
+ *   这类指数另附按周结果 weekly（页面「按周」显示）：只取 PE 实测日，日频字段只留这些日子的值，
+ *   分位按取样后的序列计算，不估算。
  * - 用 Fenwick 树配合双指针滑窗，每种窗口宽度对整列排序一次，复杂度 O(n log n)。
  */
 (function (root, factory) {
@@ -36,6 +42,7 @@
   var MIN_POINTS = 20;
   var MIN_SPAN_DAYS = 45;
   var DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+  var MAX_ESTIMATE_GAP_DAYS = 16;
 
   function num(v) {
     return typeof v === 'number' && isFinite(v) ? v : null;
@@ -99,6 +106,36 @@
       out[i] = r;
     }
     return out;
+  }
+
+  // 来源声明的频率（sources 优先，其次 availability），小写；无声明为 ''
+  function declaredFrequency(series, key) {
+    var src = series && series.sources && series.sources[key];
+    var av = series && series.availability && series.availability[key];
+    return String((src && src.frequency) || (av && av.frequency) || '').toLowerCase();
+  }
+
+  /**
+   * 周频 PE 的估算：values/price/days 按日期升序对齐（price 已剔除非正值）。
+   * 返回 {values, est}：实测日原值，两次实测之间的交易日 = 最近一次「当天有收盘价且非零」的实测 × 收盘比；
+   * 该起点到下一次实测相隔超过 MAX_ESTIMATE_GAP_DAYS 天、或最后一次实测之后，保持 null。
+   */
+  function estimateByPrice(values, price, days) {
+    var n = values.length, out = values.slice(), est = new Array(n);
+    var next = new Array(n), nx = -1, t;
+    for (t = n - 1; t >= 0; t--) { next[t] = nx; if (values[t] !== null) nx = t; }
+    var a = -1;
+    for (t = 0; t < n; t++) {
+      est[t] = false;
+      if (values[t] !== null) {
+        if (price[t] !== null && values[t] !== 0) a = t;
+        continue;
+      }
+      if (a < 0 || price[t] === null || next[t] < 0 || days[next[t]] - days[a] > MAX_ESTIMATE_GAP_DAYS) continue;
+      out[t] = values[a] * price[t] / price[a];
+      est[t] = true;
+    }
+    return { values: out, est: est };
   }
 
   // 已排序数组中 v 的位置（v 必在其中）
@@ -181,6 +218,36 @@
   }
 
   /**
+   * 按周取样（位置全景「按周」显示）：保留 PE 实测日与非日频字段的观测日。
+   * 日频字段（来源声明 frequency 为 daily）只留 PE 实测日的值，非日频字段（周频、单期等）原样保留；
+   * 价格/PE 由 build 用取样后的同日收盘与 PE 重新派生。返回只含 d 与各字段数组的新 series，不带来源声明。
+   */
+  function weeklySample(series) {
+    var d = Array.isArray(series.d) ? series.d : [];
+    var pe = fieldArray(series, 'pe');
+    var keys = METRIC_KEYS.filter(function (k) { return k !== 'profitExp'; });
+    var daily = {}, src = {}, out = { d: [] };
+    keys.forEach(function (k) {
+      daily[k] = k !== 'pe' && declaredFrequency(series, k) === 'daily';
+      src[k] = fieldArray(series, k);
+      out[k] = [];
+    });
+    for (var i = 0; i < d.length; i++) {
+      var real = num(pe[i]) !== null, keep = real, row = {};
+      keys.forEach(function (k) {
+        var v = num(src[k][i]);
+        if (daily[k] && !real) v = null;
+        else if (k !== 'pe' && !daily[k] && v !== null) keep = true;
+        row[k] = v;
+      });
+      if (!keep) continue;
+      out.d.push(d[i]);
+      keys.forEach(function (k) { out[k].push(row[k]); });
+    }
+    return out;
+  }
+
+  /**
    * build(series, anchor)
    * anchor：'YYYY-MM-DD'；null/undefined/'' 时取数据最后日期；其他非法值抛 RangeError。
    * 返回 {dates, metrics:{[key]:{values,p3,p5,p10,latestIndex}}, quadrants:[{xKey,yKey,points}]}。
@@ -188,8 +255,20 @@
    * latestIndex 是该字段展示区间内最后一个真实观测在 dates 中的位置，没有观测为 -1；
    * 当前分位读 p3/p5/p10[latestIndex]，日期读 dates[latestIndex]（可能早于 dates 末日）。
    * quadrants 点为 [xPct, yPct, date, xRaw, yRaw]，取两字段同一天都有 3 年分位的日期，按日期升序。
+   * 周频 PE 估算后 metrics.pe 多一个 est（与 dates 对齐的布尔数组，真为按收盘价估算），见文件头口径。
+   * 周频 PE 另附 weekly：按周取样（weeklySample）后同样计算的结果，结构相同、不估算、不再嵌套，
+   * 与按天使用同一锚点（未给锚点时取按天的末日），展示区间一致。
    */
   function build(series, anchor) {
+    var weeklyPe = declaredFrequency(series, 'pe') === 'weekly';
+    var out = buildCore(series, anchor, weeklyPe);
+    if (weeklyPe && out.dates.length) {
+      out.weekly = buildCore(weeklySample(series), anchor || out.dates[out.dates.length - 1], false);
+    }
+    return out;
+  }
+
+  function buildCore(series, anchor, estimatePe) {
     var d = series && Array.isArray(series.d) ? series.d : [];
 
     // 合法日期的行；输入应已升序，若不是则按日期稳定排序
@@ -232,6 +311,7 @@
 
     var ratio = deriveRatio(series);
     var metrics = {};
+    var calc = {};   // 计算区间（含回看）的原值，供周频 PE 估算取收盘价
     METRIC_KEYS.forEach(function (key) {
       var src = key === 'profitExp' ? ratio : fieldArray(series, key);
       var all = new Array(sel.length);
@@ -239,12 +319,20 @@
         all[t] = num(src[sel[t]]);
         if (key === 'price' && all[t] <= 0) all[t] = null;
       }
+      calc[key] = all;
+      var est = null;
+      if (key === 'pe' && estimatePe) {
+        var filled = estimateByPrice(all, calc.price, days);   // METRIC_KEYS 中 price 在 pe 之前
+        all = filled.values;
+        est = filled.est.slice(off);
+      }
       var values = all.slice(off);
       var latestIndex = -1;
       for (var u = 0; u < values.length; u++) {
         if (values[u] !== null) latestIndex = u;
       }
       metrics[key] = { values: values, latestIndex: latestIndex };
+      if (est) metrics[key].est = est;
       WINDOWS.forEach(function (years) {
         metrics[key]['p' + years] = rollingPercentile(days, all, years).slice(off);
       });
@@ -398,7 +486,8 @@
     segs.forEach(function (g) {
       if (g.c < 0) { g.c = freeColorSlot(segs); used[g.c] = true; }
     });
-    return { span: span, custom: { from: cleanDate(c.from), to: cleanDate(c.to) }, segments: segs };
+    // freq：周频 PE 指数的显示频率，'day' 按天（含估算）或 'week' 按周；其他指数忽略
+    return { span: span, custom: { from: cleanDate(c.from), to: cleanDate(c.to) }, segments: segs, freq: o.freq === 'week' ? 'week' : 'day' };
   }
 
   return {
