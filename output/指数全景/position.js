@@ -6,16 +6,8 @@
     [1096, '近3年'], [1826, '近5年'], [0, '全部'], ['custom', '自定义']];
   var M = root.PanoPositionMath;
   var STORE_KEY = 'pano.position.view.v1';
-  // 时间段颜色与形状按列表位置固定配对（色 + 形双编码）
+  // 时间段颜色按列表位置固定；象限里段内的点不用形状区分，改为同色数字（按日期从 0 起编号）
   var segColors = ['#257de0', '#ec4647', '#00b894', '#6a4ce2', '#008a17', '#ee7fac'];
-  var segSymbols = ['circle', 'rect', 'triangle', 'diamond',
-    'path://M50,2 L61,38 L98,38 L68,60 L79,96 L50,74 L21,96 L32,60 L2,38 L39,38 Z', 'arrow'];
-  var segSizes = [9, 8, 10, 10, 14, 12];
-  var segShapes = [
-    '<circle cx="7" cy="7" r="5"/>', '<rect x="2" y="2" width="10" height="10"/>',
-    '<polygon points="7,1.5 13,12 1,12"/>', '<polygon points="7,1 13,7 7,13 1,7"/>',
-    '<polygon points="7,0.3 8.5,5.3 13.7,5.3 9.5,8.4 11,13.4 7,10.4 3,13.4 4.5,8.4 0.3,5.3 5.5,5.3"/>', '<polygon points="7,1 13,12 7,9.5 1,12"/>'
-  ];
   var GRAY_POINT = '#c4ccd4', GRAY_LINE = '#dde2e8';
 
   // 存储不可用时的内存兜底：保存最近一次视图，切页签/换指数重新渲染仍可恢复（同 detail.js 的做法）
@@ -30,7 +22,7 @@
   }
 
   function swatch(i) {
-    return '<svg class="pp-seg-swatch" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" fill="' + segColors[i] + '">' + segShapes[i] + '</svg>';
+    return '<svg class="pp-seg-swatch" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" fill="' + segColors[i] + '"><circle cx="7" cy="7" r="5"/></svg>';
   }
   var windows = [[3, '近3年分位'], [5, '近5年分位'], [10, '近10年分位']];
   var RAW_PRICE = 'priceRaw';
@@ -531,8 +523,11 @@
           var name = '时间段' + (c + 1);
           series.push({ name: name + '线', type: 'line', data: segPoints[n], encode: { x: 0, y: 1 }, showSymbol: false, silent: true, z: 3,
             lineStyle: { color: segColors[c], width: 1.2, opacity: .85 } });
+          // 点本身透明（只留悬停/点击热区），显示段内序号：最早的为 0，依次加 1
           series.push({ name: name, type: 'scatter', data: segPoints[n], encode: { x: 0, y: 1 }, z: 4,
-            symbol: segSymbols[c], symbolSize: segSizes[c], itemStyle: { color: segColors[c], borderColor: '#fff', borderWidth: .8 } });
+            symbolSize: 12, itemStyle: { color: 'rgba(0,0,0,0)' },
+            label: { show: true, position: 'inside', formatter: function (p) { return String(p.dataIndex); },
+              color: segColors[c], fontSize: 11, fontWeight: 'bold', textBorderColor: '#fff', textBorderWidth: 2 } });
         });
         series.push({ name: '最新位置', type: 'scatter', data: [current], encode: { x: 0, y: 1 }, symbolSize: 11,
           itemStyle: { color: '#996016', borderColor: '#fff', borderWidth: 1.5 }, z: 6 });
@@ -545,7 +540,8 @@
           tooltip: { trigger: 'item', confine: true, formatter: function (p) {
             var value = p.value;
             var hit = segsAt(value[2]);
-            return '<b>' + escape(p.seriesName) + '</b><br>' + escape(value[2]) +
+            var seq = p.seriesType === 'scatter' && /^时间段\d+$/.test(p.seriesName) ? ' · 序号 ' + p.dataIndex : '';
+            return '<b>' + escape(p.seriesName + seq) + '</b><br>' + escape(value[2]) +
               (hit.length ? '<br>所在时间段：' + escape(hit.join('、')) : '') + '<br>' +
               escape(names[q.xKey] + ' ' + rawText(q.xKey, value[3], value[2]) + ' · 分位 ' + pct(value[0])) +
               '<br>' + escape(names[q.yKey] + ' ' + rawText(q.yKey, value[4], value[2]) + ' · 分位 ' + pct(value[1])) +
