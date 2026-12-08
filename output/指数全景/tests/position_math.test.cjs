@@ -10,7 +10,7 @@ const vm = require('node:vm');
 const MODULE_PATH = path.join(__dirname, '..', 'position-math.js');
 const P = require(MODULE_PATH);
 
-const KEYS = ['price', 'pe', 'eps', 'amt', 'mcap', 'turn', 'profitExp'];
+const KEYS = ['price', 'pe', 'eps', 'amt', 'volume', 'mcap', 'turn', 'profitExp'];
 const FIELDS = ['price', 'chg', 'pe', 'pb', 'dy', 'mcap', 'amt', 'turn', 'eps', 'roe', 'bps', 'volume'];
 
 // ---------- 测试辅助（与被测模块独立实现） ----------
@@ -28,8 +28,8 @@ function mk(d, cols) {
 function datesAt(base, offsets) { return offsets.map((o) => addDays(base, o)); }
 function range(a, b) { const r = []; for (let i = a; i <= b; i++) r.push(i); return r; }
 
-// 朴素参考实现：逐点扫全窗口计数
-function naivePct(days, values, years) {
+// 朴素参考实现：逐点扫全窗口计数；tol 给出时不超过「当值 + tol×|当值|」的都算 <= 当值（按周/按月）
+function naivePct(days, values, years, tol) {
   const W = 365.25 * years;
   return values.map((v, t) => {
     if (v === null) return null;
@@ -39,7 +39,7 @@ function naivePct(days, values, years) {
       const gap = days[t] - days[s];
       if (gap < 0 || gap > W) continue;
       cnt++;
-      if (values[s] <= v) le++;
+      if (values[s] <= (tol ? v + tol * Math.abs(v) : v)) le++;
       if (days[s] < first) first = days[s];
     }
     if (cnt < 20 || days[t] - first < 45) return null;
@@ -49,7 +49,7 @@ function naivePct(days, values, years) {
 
 // ---------- 导出 ----------
 test('导出：CommonJS 只给 build/deriveRatio；普通 script 挂 window.PanoPositionMath', () => {
-  assert.deepEqual(Object.keys(P).sort(), ['MAX_SEGMENTS', 'SPANS', 'build', 'clipPoints', 'defaultSegment', 'deriveRatio', 'freeColorSlot', 'indexRange', 'normalizeView', 'presetRange', 'segmentCellText', 'segmentStat', 'segmentStatus', 'tradingWindow']);
+  assert.deepEqual(Object.keys(P).sort(), ['MAX_SEGMENTS', 'SPANS', 'build', 'clipPoints', 'defaultSegment', 'deriveRatio', 'freeColorSlot', 'indexRange', 'normalizeView', 'overlapPoints', 'presetRange', 'segmentCellText', 'segmentStat', 'segmentStatus', 'tradingWindow']);
   const ctx = { window: {} };
   vm.runInNewContext(fs.readFileSync(MODULE_PATH, 'utf8'), ctx);
   assert.equal(typeof ctx.window.PanoPositionMath.build, 'function');
@@ -327,12 +327,69 @@ test('周频 PE：未声明周频（日频或无声明）时不估算，也没�
     const out = P.build(Object.assign(mk(d, { price, pe }), extra));
     assert.deepEqual(out.metrics.pe.values, pe);
     assert.equal(out.metrics.pe.est, undefined);
-    assert.equal(out.weekly, undefined);        // 没有按周结果，页面不出按天/按周开关
+    assert.equal(out.weekly.metrics.pe.est, undefined);
   }
 });
 
-test('周频 PE 另给按周结果 weekly：只取 PE 实测日，日频字段只留这些日子的值，非日频字段照旧，不估算', () => {
-  // 210 天（30 个周点，够 20 个观测的门槛）：price/amt 日频；pe 每 7 天一个实测（0,7,…,203），63 当天无收盘价；eps 周频但落在另一天（i%7===3）
+// 按周/按月参考实现：按 keyOf 分组（输入已升序），每组每字段取实际观测的平均值（price 只取正值），
+// profitExp 取组内逐日 price/pe 的平均；日期取组内最后一个有正收盘价的日子（没有则最后一个有观测的日子），starts 取第一个
+const weekOf = (iso) => Math.floor((toDay(iso) + 3) / 7);           // 周一起算
+const monthOf = (iso) => iso.slice(0, 7);
+const AGG = ['price', 'pe', 'eps', 'amt', 'volume', 'mcap', 'turn'];
+function naiveAgg(s, keyOf, anchor) {
+  const ratio = P.deriveRatio(s);
+  const groups = [];
+  s.d.forEach((iso, i) => {
+    if (anchor && iso > anchor) return;
+    const k = keyOf(iso);
+    let g = groups[groups.length - 1];
+    if (!g || g.key !== k) groups.push((g = { key: k, idx: [] }));
+    g.idx.push(i);
+  });
+  const ok = (k, v) => typeof v === 'number' && isFinite(v) && (k !== 'price' || v > 0);
+  const out = { dates: [], starts: [], ends: [], values: {}, spans: {} };
+  for (const k of AGG.concat('profitExp')) { out.values[k] = []; out.spans[k] = []; }
+  for (const g of groups) {
+    const obs = g.idx.filter((i) => AGG.some((k) => ok(k, s[k][i])) || ratio[i] !== null);
+    if (!obs.length) continue;
+    const trade = g.idx.filter((i) => ok('price', s.price[i]));
+    const rep = trade.length ? trade : obs;
+    out.starts.push(s.d[rep[0]]);
+    out.dates.push(s.d[rep[rep.length - 1]]);
+    out.ends.push(s.d[obs[obs.length - 1]]);
+    for (const k of AGG.concat('profitExp')) {
+      const has = g.idx.filter((i) => { const v = k === 'profitExp' ? ratio[i] : s[k][i]; return v !== null && ok(k, v); });
+      const vs = has.map((i) => (k === 'profitExp' ? ratio[i] : s[k][i]));
+      out.values[k].push(vs.length ? vs.reduce((x, y) => x + y, 0) / vs.length : null);
+      out.spans[k].push(has.length ? [s.d[has[0]], s.d[has[has.length - 1]], has.length] : null);
+    }
+  }
+  return out;
+}
+function assertAgg(r, s, keyOf, anchor) {
+  const ref = naiveAgg(s, keyOf, anchor);
+  assert.deepEqual(r.dates, ref.dates);
+  assert.deepEqual(r.starts, ref.starts);
+  assert.deepEqual(r.ends, ref.ends);
+  const days = ref.dates.map(toDay);
+  for (const k of AGG.concat('profitExp')) {
+    assert.deepEqual(r.metrics[k].values, ref.values[k], k);
+    assert.deepEqual(r.metrics[k].spans, ref.spans[k], k + ' spans');
+    assert.deepEqual(r.metrics[k].p3, naivePct(days, ref.values[k], 3, 1e-12), k + ' p3');
+    assert.equal(r.metrics[k].est, undefined);
+  }
+  // 象限点第 6、7 项为该期第一个交易日、最后一个有观测的日子
+  for (const q of r.quadrants) {
+    for (const pt of q.points) {
+      assert.equal(pt[5], ref.starts[ref.dates.indexOf(pt[2])]);
+      assert.equal(pt[6], ref.ends[ref.dates.indexOf(pt[2])]);
+    }
+  }
+  return ref;
+}
+
+test('周频 PE 的按周/按月：各字段取期内实际观测的平均值，市盈率只用实测值、不估算；按天照旧估算', () => {
+  // 210 天：price/amt 日频；pe 每 7 天一个实测（2025-01-01 为周三，每周恰一个），63 当天无收盘价；eps 每周六一个
   const d = datesAt('2025-01-01', range(0, 209));
   const price = d.map((_, i) => (i === 63 ? null : 100 + ((i * 37) % 23)));
   const amt = d.map((_, i) => 1000 + ((i * 11) % 17));
@@ -342,32 +399,122 @@ test('周频 PE 另给按周结果 weekly：只取 PE 实测日，日频字段�
   s.sources = { price: { frequency: 'daily' }, amt: { frequency: 'daily' }, pe: { frequency: 'weekly' }, eps: { frequency: 'weekly' } };
   const out = P.build(s);
   const w = out.weekly;
-  assert.ok(w);
+  assert.equal(w.unit, 'week');
   assert.equal(w.weekly, undefined);
-  const keep = range(0, 209).filter((i) => pe[i] !== null || eps[i] !== null);
-  assert.deepEqual(w.dates, keep.map((i) => d[i]));
-  const isPe = (i) => pe[i] !== null;
-  assert.deepEqual(w.metrics.pe.values, keep.map((i) => pe[i]));
-  assert.equal(w.metrics.pe.est, undefined);    // 按周不估算
-  assert.deepEqual(w.metrics.price.values, keep.map((i) => (isPe(i) ? price[i] : null)));
-  assert.deepEqual(w.metrics.amt.values, keep.map((i) => (isPe(i) ? amt[i] : null)));
-  assert.deepEqual(w.metrics.eps.values, keep.map((i) => eps[i]));   // 周频字段原样保留
-  // 分位按取样后的序列计算
-  const wd = keep.map((i) => toDay(d[i]));
-  assert.deepEqual(w.metrics.amt.p3, naivePct(wd, w.metrics.amt.values, 3));
-  assert.deepEqual(w.metrics.pe.p3, naivePct(wd, w.metrics.pe.values, 3));
-  // 价格/PE 由同日收盘与实测 PE 派生；63 无收盘价
-  assert.deepEqual(w.metrics.profitExp.values, keep.map((i) => (isPe(i) && price[i] !== null ? price[i] / pe[i] : null)));
-  // 象限点只落在 PE 实测日（pe×amt），amt×turn 无 turn 为空
-  const peAmt = w.quadrants[0];
-  assert.ok(peAmt.points.length > 0);
-  assert.ok(peAmt.points.every((pt) => isPe(d.indexOf(pt[2]))));
-  // 按天结果不受影响：仍是估算后的逐日序列
+  assert.equal(w.monthly, undefined);
+  const ref = assertAgg(w, s, weekOf);
+  // 每周一个实测 PE：周值即实测值；每周一个 eps：周值即该值
+  assert.deepEqual(ref.values.pe, ref.dates.map((_, k) => pe.find((v, i) => v !== null && weekOf(d[i]) === weekOf(ref.dates[k])) ?? null));
+  assert.ok(w.quadrants[0].points.length > 0);                       // pe×amt
+  assertAgg(out.monthly, s, monthOf);
+  assert.equal(out.monthly.unit, 'month');
+  // 按天结果不受影响：仍是估算后的逐日序列，没有 starts
   assert.equal(out.dates.length, 210);
   assert.ok(out.metrics.pe.est.some(Boolean));
+  assert.equal(out.starts, undefined);
+  assert.equal(out.quadrants[0].points[0].length, 5);
 });
 
-test('按周结果与按天用同一锚点：数据末日不是 PE 实测日时，展示区间的 10 年起点相同', () => {
+test('日频指数的按周/按月：休市周、未结束的当周当月按已有交易日平均，非正收盘价不计入', () => {
+  // 2023-01-02（周一）起约两年的周一至周五；某周五休市；一天收盘价为 0；数据止于 2025-01-15（周三）
+  const holiday = '2023-03-17';
+  const d = datesAt('2023-01-02', range(0, 744)).filter((iso) => {
+    const wd = new Date(iso + 'T00:00:00Z').getUTCDay();
+    return wd >= 1 && wd <= 5 && iso !== holiday;
+  });
+  assert.equal(d[d.length - 1], '2025-01-15');
+  const price = d.map((_, i) => (i === 40 ? 0 : 100 + ((i * 37) % 29)));
+  const pe = d.map((_, i) => 10 + ((i * 13) % 11));
+  const amt = d.map((_, i) => 500 + ((i * 7) % 19));
+  const turn = d.map((_, i) => (i % 3 === 0 ? null : 1 + (i % 5) / 10));
+  const eps = d.map((iso) => (new Date(iso + 'T00:00:00Z').getUTCDay() === 3 ? 2 + toDay(iso) % 3 : null));
+  const s = mk(d, { price, pe, amt, turn, eps });
+  s.sources = { pe: { frequency: 'daily' }, amt: { frequency: 'daily' }, turn: { frequency: 'daily' }, eps: { frequency: 'weekly' } };
+  const out = P.build(s);
+  assert.equal(out.metrics.pe.est, undefined);
+  const w = assertAgg(out.weekly, s, weekOf);
+  assert.ok(w.dates.includes('2023-03-16'));                         // 休市周取周四
+  assert.equal(w.dates[w.dates.length - 1], '2025-01-15');            // 当周未结束取最新一天
+  assert.equal(w.starts[w.starts.length - 1], '2025-01-13');
+  const m = assertAgg(out.monthly, s, monthOf);
+  assert.equal(m.dates[m.dates.length - 1], '2025-01-15');
+  assert.equal(m.starts[m.starts.length - 1], '2025-01-01');
+  assert.ok(out.monthly.metrics.pe.p3.some((v) => v !== null));       // 两年 24 个月，够 20 个观测
+  const q = out.monthly.quadrants[0];
+  assert.equal(q.points[q.points.length - 1][2], '2025-01-15');
+});
+
+test('按周/按月分位：观测个数不同、只差浮点误差的相同均值并列（单个原值与多个均值混排、舍入进位边界）', () => {
+  // [每周值, 前 20 周每周天数, 最后一周天数]：0.1 的 3 天均值在浮点下为 0.10000000000000002；
+  // 1.2345678901234 单个原值与 2 个的均值混排；1.335964980525 恰在 12 位有效数字的进位边界上
+  for (const [v, n, last] of [[0.1, 3, 5], [1.2345678901234, 1, 2], [1.335964980525, 1, 3]]) {
+    const d = [], amt = [];
+    for (let w = 0; w < 21; w++) for (let k = 0; k < (w === 20 ? last : n); k++) { d.push(addDays('2025-01-06', w * 7 + k)); amt.push(v); }
+    const w = P.build(mk(d, { amt })).weekly;
+    if (n === 1) assert.equal(w.metrics.amt.values[0], v);              // 单个观测保留原值
+    assert.ok(w.metrics.amt.p3.slice(19).every((p) => p === 100), String(v));
+    // 追加以后的数据（略小一点的值）不改变已有各周的分位
+    const more = P.build(mk(d.concat(addDays('2025-01-06', 21 * 7)), { amt: amt.concat(1.335964980523664) })).weekly;
+    assert.deepEqual(more.metrics.amt.p3.slice(0, 21), w.metrics.amt.p3, String(v));
+  }
+  // 按天仍严格比较：真正不同的值（相对差远大于 1e-12）不并列
+  const d = datesAt('2025-01-01', range(0, 20).map((i) => i * 3));      // 跨 60 天，过 45 天门槛
+  const amt = d.map((_, i) => 1 + i * 1e-9);
+  assert.equal(P.build(mk(d, { amt })).metrics.amt.p3[20], 100);
+  assert.equal(P.build(mk(d, { amt: amt.slice().reverse() })).metrics.amt.p3[20], Math.round(1000 / 21) / 10);
+});
+
+test('成交量参与按天/按周/按月计算：按周为期内日均', () => {
+  const d = datesAt('2025-01-06', range(0, 199));
+  const volume = d.map((_, i) => 1e8 + ((i * 7919) % 97) * 1e6);
+  const s = mk(d, { volume });
+  const out = P.build(s);
+  assert.deepEqual(out.metrics.volume.values, volume);
+  assert.deepEqual(out.metrics.volume.p3, naivePct(d.map(toDay), volume, 3));
+  assertAgg(out.weekly, s, weekOf);
+  assertAgg(out.monthly, s, monthOf);
+});
+
+test('按周的点记在期内最后一个交易日：周末只有市盈率的行不当作该周日期，但市盈率仍计入均值', () => {
+  // 2025-01-06（周一）起 25 周，周一至周五有收盘价，每周六另有一行只有 PE
+  const d = [], price = [], pe = [];
+  for (let w = 0; w < 25; w++) {
+    for (let k = 0; k < 6; k++) {
+      d.push(addDays('2025-01-06', w * 7 + k));
+      price.push(k < 5 ? 100 + w + k : null);
+      pe.push(k === 5 ? 20 + w : null);
+    }
+  }
+  const s = mk(d, { price, pe });
+  const w = P.build(s).weekly;
+  assert.ok(w.dates.every((iso) => new Date(iso + 'T00:00:00Z').getUTCDay() === 5));   // 都是周五
+  assert.ok(w.starts.every((iso) => new Date(iso + 'T00:00:00Z').getUTCDay() === 1));  // 都是周一
+  assert.deepEqual(w.metrics.pe.values, range(0, 24).map((k) => 20 + k));
+  assert.deepEqual(w.metrics.pe.spans[0], [addDays('2025-01-06', 5), addDays('2025-01-06', 5), 1]);
+  assert.deepEqual(w.metrics.price.spans[0], ['2025-01-06', '2025-01-10', 5]);
+  assertAgg(w, s, weekOf);
+  // 自定义止日为周五：该周点记在周五，但含周六的 PE，总时段裁剪不能带进来；止日为周六才显示
+  const q = w.quadrants[2];                                           // pe×price
+  const fri = addDays('2025-01-06', 7 * 22 + 4), sat = addDays(fri, 1);
+  const pt = q.points.find((x) => x[2] === fri);
+  assert.ok(pt && pt[6] === sat);
+  assert.ok(!P.clipPoints(q.points, null, fri).some((x) => x[2] === fri));
+  assert.ok(P.clipPoints(q.points, null, sat).some((x) => x[2] === fri));
+});
+
+test('按周/按月只用锚点及之前的数据：锚点落在周中时，该周只平均到锚点', () => {
+  const d = datesAt('2025-01-06', range(0, 199));
+  const price = d.map((_, i) => 100 + i);
+  const s = mk(d, { price });
+  const anchor = '2025-07-02';                                        // 周三
+  const out = P.build(s, anchor);
+  const w = assertAgg(out.weekly, s, weekOf, anchor);
+  assert.equal(w.dates[w.dates.length - 1], anchor);
+  assert.equal(w.values.price[w.values.price.length - 1], (price[d.indexOf('2025-06-30')] + price[d.indexOf(anchor)] + price[d.indexOf('2025-07-01')]) / 3);
+  assertAgg(out.monthly, s, monthOf, anchor);
+});
+
+test('按周/按月结果与按天用同一锚点：数据末日不是 PE 实测日时，展示区间的 10 年起点相同', () => {
   // 11 年日频 price，pe 每 7 天；末日不是 PE 日。按周若以自己的末个 PE 日为锚，10 年起点会提前
   const d = datesAt('2015-01-01', range(0, 4020));
   const price = d.map((_, i) => 100 + (i % 50));
@@ -383,6 +530,8 @@ test('按周结果与按天用同一锚点：数据末日不是 PE 实测日时�
   const a = P.build(s, '2024-06-30');
   assert.ok(a.weekly.dates[a.weekly.dates.length - 1] <= '2024-06-30');
   assert.ok(toDay(a.weekly.dates[0]) - toDay(a.dates[0]) < 7 && toDay(a.weekly.dates[0]) >= toDay(a.dates[0]));
+  assert.ok(a.monthly.dates[a.monthly.dates.length - 1] <= '2024-06-30');
+  assert.ok(toDay(a.monthly.dates[0]) - toDay(a.dates[0]) < 31 && toDay(a.monthly.dates[0]) >= toDay(a.dates[0]));
 });
 
 // ---------- 价格/PE ----------
@@ -534,6 +683,14 @@ test('真实 bundle：全部指数对齐、分位在 [0,100] 且 1 位小数、�
         }
       }
       if (m.latestIndex >= 0) assert.notEqual(m.values[m.latestIndex], null);
+    }
+    for (const r of [out.weekly, out.monthly]) {
+      if (!r) { assert.equal(out.dates.length, 0); continue; }
+      assert.equal(r.starts.length, r.dates.length);
+      for (let i = 0; i < r.dates.length; i++) {
+        assert.ok(r.starts[i] <= r.dates[i] && (i === 0 || r.starts[i] > r.dates[i - 1]), `${s.code} ${r.unit} ${r.dates[i]}`);
+      }
+      for (const k of KEYS) assert.equal(r.metrics[k].p3.length, r.dates.length);
     }
   }
   const ms = Date.now() - t0;

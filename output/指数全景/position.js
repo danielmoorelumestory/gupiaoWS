@@ -28,7 +28,7 @@
   var RAW_PRICE = 'priceRaw';
   var fields = [
     ['price', '收盘点位', '#2567a8'], ['pe', '市盈率', '#996016'], ['eps', '每股盈利', '#7350a1'],
-    ['amt', '成交额', '#237c74'], ['mcap', '市值', '#64748b'], ['turn', '换手率', '#a04a7a'],
+    ['amt', '成交额', '#237c74'], ['volume', '成交量', '#5b7f1f'], ['mcap', '市值', '#64748b'], ['turn', '换手率', '#a04a7a'],
     ['profitExp', '价格/PE', '#bb4a38']
   ];
 
@@ -76,28 +76,49 @@
   }
 
   function render(container, data, options) {
-    var base = data;   // 按天结果；周频 PE 指数另有 base.weekly（按周取样，结构相同）
+    var base = data;   // 按天结果；另有 base.weekly / base.monthly（按周/按月平均，结构相同，多 starts）
     var selected = new Set([RAW_PRICE, 'price', 'pe']);
     var windowYears = 3;
     var view = loadView();
     var firstDate = base.dates[0] || '', lastDate = base.dates[base.dates.length - 1];
-    // 按天/按周只换 data；日期输入范围、拖选与点选加段仍按交易日（base.dates），两种显示下段一致
-    var weekly = false, peEst = null, estDates = {};
+    // 点选、拖选加段按交易日计数：base.dates 里有全空或只有 PE 的周末行，只取有收盘价的日子（没有收盘价的指数退回全部日期）
+    var tradingDates = base.dates.filter(function (d, i) { return base.metrics.price.values[i] != null; });
+    if (!tradingDates.length) tradingDates = base.dates;
+    // 按天/按周/按月只换 data；日期输入范围、拖选与点选加段仍按交易日（tradingDates），各显示下段一致
+    var aggregated = { week: base.weekly, month: base.monthly };
+    var unitWord = { week: '周', month: '月' };
+    var freq = 'day', peEst = null, estDates = {};
+    // 按周/按月：点的日期 → 该期第一个交易日，供分位走势悬停表头显示期起止
+    var periodStart = {};
+    function indexStarts() {
+      periodStart = {};
+      if (data.starts) data.dates.forEach(function (d, i) { periodStart[d] = data.starts[i]; });
+    }
     function applyFreq() {
-      weekly = view.freq === 'week' && !!base.weekly;
-      data = weekly ? base.weekly : base;
+      freq = aggregated[view.freq] ? view.freq : 'day';
+      data = freq === 'day' ? base : aggregated[freq];
+      indexStarts();
       // 周频 PE 按天显示时，两次实测之间按收盘价估算的日期（见 position-math 口径），悬停与说明里标出
       peEst = data.metrics.pe && data.metrics.pe.est;
       estDates = {};
       if (peEst) peEst.forEach(function (on, i) { if (on) estDates[data.dates[i]] = true; });
     }
     applyFreq();
+    // 周频 PE 的指数按天显示时估算（见 position-math），按周/按月只用实测值
+    var weeklyPe = !!(base.metrics.pe && base.metrics.pe.est);
     function freqNote() {
-      return weekly ? '按周：只取市盈率实测日，各指标每周一个点，分位也按这些点计算' :
-        '按天：市盈率每周一个实测值，其余交易日按收盘价估算，每个交易日一个点';
+      if (freq === 'day') return weeklyPe ? '按天：市盈率每周一个实测值，其余交易日按收盘价估算，每个交易日一个点' : '按天：每个交易日一个点';
+      var w = unitWord[freq];
+      return '按' + w + '：每' + w + '一个点，各指标取该' + w + '实际观测的平均值（本' + w + '未结束按已有交易日），只有一个数据的直接用该值' +
+        (weeklyPe ? '，市盈率只用实测值' : '') + '；分位按这些点计算';
     }
     function quadModeText() {
-      return weekly ? ' · 按周：只取市盈率实测日' : peEst ? ' · 市盈率每周一个实测值，其余交易日按收盘价估算' : '';
+      return freq !== 'day' ? ' · 按' + unitWord[freq] + '平均' : peEst ? ' · 市盈率每周一个实测值，其余交易日按收盘价估算' : '';
+    }
+    // 悬停里的日期：按周/按月显示该期起止（期内第一个到最后一个交易日）
+    function pointDateText(value) {
+      if (freq === 'day' || value.length < 6) return value[2];
+      return (value[5] === value[2] ? value[2] : value[5] + '～' + value[2]) + '（' + unitWord[freq] + '平均）';
     }
     function rawText(key, value, date) {
       return options.formatValue(value, key) + (key === 'pe' && estDates[date] ? '（按收盘价估算）' : '');
@@ -127,7 +148,7 @@
       var range = currentRange();
       var outside = M.segmentStatus(range) === 'reversed' ||
         (range.from && seg.to < range.from) || (range.to && seg.from > range.to);
-      return { text: outside ? '不在位置象限的总时段内' : '位置象限此段无数据' + (weekly ? '（按周只取市盈率实测日）' : ''), note: true };
+      return { text: outside ? '不在位置象限的总时段内' : '位置象限此段无数据', note: true };
     }
     function statusClass(st) { return 'pp-seg-status' + (st.note ? ' is-note' : ''); }
     function dateInput(attr, value) {
@@ -149,11 +170,37 @@
       return field[0] === 'mcap' ? [field[0], options.marketCapLabel, field[2]] : field;
     });
     var names = Object.fromEntries(fieldList.map(function (field) { return field.slice(0, 2); }));
+    // 按周/按月时成交额、成交量、换手率为期内日均，收盘价为期内平均点位，名称随显示频率变
+    var DAILY_MEAN = { amt: true, volume: true, turn: true };
+    function label(key) {
+      if (key === RAW_PRICE) return freq === 'day' ? '真实收盘价' : unitWord[freq] + '均收盘价';
+      return freq !== 'day' && DAILY_MEAN[key] ? '日均' + names[key] : names[key];
+    }
+    function pairTitle(q) { return label(q.xKey) + ' × ' + label(q.yKey); }
+    var lastPeriod = { week: '最后一周', month: '最后一个月' };
+    function pairRuleText() { return freq === 'day' ? '仅配对有同日观测的数据' : '仅配对同一' + unitWord[freq] + '两项都有数据的'; }
+    function lastPointText() { return freq === 'day' ? '总时段内最后一次同日观测' : '总时段内' + lastPeriod[freq]; }
     // 分位走势额外可叠加真实收盘价（实际点位，画在右轴，不是分位），放在第一个、默认显示
     var trendFields = [[RAW_PRICE, '真实收盘价', '#1f2937']].concat(fieldList);
+    var LABELED = [RAW_PRICE, 'amt', 'volume', 'turn'];   // 名称随显示频率变的指标
+    function updateLabels() {
+      data.quadrants.forEach(function (q, i) {
+        var title = pairTitle(q);
+        container.querySelector('[data-pp-pair-title="' + i + '"]').textContent = title;
+        container.querySelector('[data-pair="' + i + '"]').setAttribute('aria-label', title + '滚动分位轨迹');
+        container.querySelector('[data-pp-zoom-box="' + i + '"]').setAttribute('aria-label', '框选放大：' + title);
+        container.querySelector('[data-pp-zoom-reset="' + i + '"]').setAttribute('aria-label', '还原：' + title);
+      });
+      LABELED.forEach(function (key) {
+        var btn = container.querySelector('button[data-pp-series="' + key + '"]');
+        if (btn) btn.textContent = label(key);
+      });
+      container.querySelector('[data-pp-pair-rule]').textContent = pairRuleText();
+      container.querySelector('[data-pp-last-text]').textContent = lastPointText();
+    }
     var chartCards = data.quadrants.map(function (q, i) {
-      var title = names[q.xKey] + ' × ' + names[q.yKey];
-      return '<article class="pp-pair"><div class="pp-pair-head"><h4>' + escape(title) + '</h4><div class="pp-zoom-tools">' +
+      var title = pairTitle(q);
+      return '<article class="pp-pair"><div class="pp-pair-head"><h4 data-pp-pair-title="' + i + '">' + escape(title) + '</h4><div class="pp-zoom-tools">' +
         '<button type="button" data-pp-zoom-box="' + i + '" aria-pressed="false" aria-label="' + escape('框选放大：' + title) + '">框选</button>' +
         '<button type="button" data-pp-zoom-reset="' + i + '" aria-label="' + escape('还原：' + title) + '" disabled>还原</button></div></div><div class="pp-pair-plot" data-pair="' + i +
         '" role="img" aria-label="' + escape(title + '滚动分位轨迹') + '"></div><p class="pp-pair-read" data-read="' + i + '" aria-live="polite"></p></article>';
@@ -168,16 +215,19 @@
         var key = field[0], item = data.metrics[key], i = item.latestIndex;
         var p3 = item.p3[i], p5 = item.p5[i], p10 = item.p10[i];
         var source = key === 'profitExp' ? '本地计算' : (options.sources[key] || {}).label;
-        var observed = escape(data.dates[i] || '—') + (i >= 0 && source ? '<small class="pp-source">' + escape(source) + '</small>' : '');
+        // 按周/按月：显示该指标在这一期自己的首末观测日与观测个数（稀疏指标可能早于期末）
+        var sp = item.spans && item.spans[i];
+        var when = sp ? (sp[2] === 1 ? sp[0] : sp[0] + '～' + sp[1] + ' · ' + sp[2] + '个值平均') : (data.dates[i] || '—');
+        var observed = escape(when) + (i >= 0 && source ? '<small class="pp-source">' + escape(source) + '</small>' : '');
         var markers = (p3 == null ? '' : '<i class="pp-mark-3" style="left:' + p3 + '%"></i>') +
           (p5 == null ? '' : '<i class="pp-mark-5" style="left:' + p5 + '%"></i>') +
           (p10 == null ? '' : '<i class="pp-mark-10" style="left:' + p10 + '%"></i>');
         var segCells = okSegs.map(function (seg) {
-          var st = M.segmentStat(data.dates, item.p3, seg.from, seg.to);
-          return '<td class="pp-seg-col"' + (st ? ' title="' + escape('段末 ' + st.endDate) + '"' : '') + '>' +
+          var st = M.segmentStat(data.dates, item.p3, seg.from, seg.to, data.starts, data.ends);
+          return '<td class="pp-seg-col"' + (st ? ' title="' + escape((freq === 'day' ? '段末 ' : '与段相交的' + lastPeriod[freq] + ' ') + st.endDate) + '"' : '') + '>' +
             escape(M.segmentCellText(st)) + '</td>';
         }).join('');
-        return '<tr><th scope="row">' + escape(field[1]) + '</th><td>' + escape(options.formatValue(item.values[i], key)) +
+        return '<tr><th scope="row">' + escape(label(key)) + '</th><td>' + escape(options.formatValue(item.values[i], key)) +
           '<span class="pp-mobile-observation">' + observed + '</span></td><td>' + observed +
           '</td><td><span class="pp-scale" aria-hidden="true">' + markers +
           '</span></td><td>' + pct(p3) + '</td><td>' + pct(p5) + '</td><td>' + pct(p10) + '</td>' + segCells + '</tr>';
@@ -189,10 +239,11 @@
         '<th scope="col"><span class="pp-key pp-key-3"></span>3年分位</th><th scope="col"><span class="pp-key pp-key-5"></span>5年分位</th>' +
         '<th scope="col"><span class="pp-key pp-key-10"></span>10年分位</th>' + segHead +
         '</tr></thead><tbody>' + rows + '</tbody></table></div>' +
-        '<p class="pp-note">分位按窗口内小于等于当前值的实际观测占比计算。至少需20个观测且首末相隔45天，数据不足窗口长度时按已有观测计算。价格/PE使用同日收盘点位除以非零 PE。' +
-        (okSegs.length ? '时间段列为段末的3年分位，括号内为段内最低–最高。' : '') +
+        '<p class="pp-note">分位按窗口内小于等于当前值的实际观测占比计算。至少需20个观测且首末相隔45天，数据不足窗口长度时按已有观测计算。价格/PE使用同日收盘点位除以非零 PE' +
+        (freq !== 'day' ? '，按' + unitWord[freq] + '取期内逐日比值的平均' : '') + '。' +
+        (okSegs.length ? (freq === 'day' ? '时间段列为段末的3年分位' : '时间段列为与段相交的' + lastPeriod[freq] + '的3年分位') + '，括号内为段内最低–最高。' : '') +
         (peEst ? '市盈率只有周数据：两次实测之间的交易日按最近一次实测值随收盘价同比例估算，一并计入分位。' : '') +
-        (weekly ? '按周显示：只取市盈率有实测的日子，各指标在这些日子的值组成每周一个点的序列，分位按这些点计算。' : '') + '</p>';
+        (freq !== 'day' ? '按' + unitWord[freq] + '显示：每' + unitWord[freq] + '一个点，取该' + unitWord[freq] + '实际观测的平均值（成交额、成交量、换手率为日均，不是合计）；观测日期为该指标在这一' + unitWord[freq] + '的首末观测日和观测个数；分位按这些点计算，时间段列计入与段有交集的' + unitWord[freq] + '。' : '') + '</p>';
     }
 
     // 版面顺序：时间段 → 位置象限 → 分位走势 → 统一分位
@@ -206,16 +257,18 @@
     var trendSection = '<section class="pd-card pp-section"><div class="pp-head"><h3>分位走势</h3><div class="pp-trend-tools"><div class="pd-ranges pp-controls" role="group" aria-label="滚动分位窗口">' +
       buttons(windows, 'pp-window', function (year) { return year === windowYears; }) + '</div>' +
       '<div class="pp-zoom-tools"><button type="button" data-pp-trend-brush aria-pressed="false">拖选加时间段</button></div></div></div>' +
-      '<div class="pd-ranges pp-controls" role="group" aria-label="分位走势指标">' + buttons(trendFields, 'pp-series', function (key) { return selected.has(key); }) + '</div>' +
+      '<div class="pd-ranges pp-controls" role="group" aria-label="分位走势指标">' +
+      buttons(trendFields.map(function (f) { return [f[0], label(f[0])]; }), 'pp-series', function (key) { return selected.has(key); }) + '</div>' +
       '<div class="pp-trend-plot" data-trend role="img" aria-label="所选指标的滚动分位走势"></div><p class="pp-note" data-trend-note aria-live="polite"></p>' +
       '<p class="pp-seg-hint" data-pp-trend-hint aria-live="polite"></p></section>';
-    // 只有周频 PE 的指数有按周结果，才出显示频率开关；切换影响下面所有图表，故放在最上面
-    var freqSection = base.weekly ? '<section class="pd-card pp-section"><div class="pp-head"><div><h3>显示频率</h3>' +
+    // 有按周/按月结果（有数据的指数都有）才出显示频率开关；切换影响下面所有图表，故放在最上面
+    var freqItems = [['day', '按天'], ['week', '按周'], ['month', '按月']].filter(function (f) { return f[0] === 'day' || aggregated[f[0]]; });
+    var freqSection = freqItems.length > 1 ? '<section class="pd-card pp-section"><div class="pp-head"><div><h3>显示频率</h3>' +
       '<p data-pp-freq-note>' + escape(freqNote()) + '</p></div><div class="pd-ranges pp-controls" role="group" aria-label="显示频率">' +
-      buttons([['day', '按天'], ['week', '按周']], 'pp-freq', function (f) { return f === (weekly ? 'week' : 'day'); }) +
+      buttons(freqItems, 'pp-freq', function (f) { return f === freq; }) +
       '</div></div></section>' : '';
     container.innerHTML = freqSection + segSection +
-      '<section class="pd-card pp-section"><div class="pp-head"><div><h3>位置象限</h3><p>横纵轴均为3年滚动分位 · 仅配对有同日观测的数据' +
+      '<section class="pd-card pp-section"><div class="pp-head"><div><h3>位置象限</h3><p>横纵轴均为3年滚动分位 · <span data-pp-pair-rule>' + escape(pairRuleText()) + '</span>' +
       '<span data-pp-quad-mode>' + escape(quadModeText()) + '</span></p></div>' +
       '<div class="pd-ranges pp-controls" role="group" aria-label="总时段">' + buttons(spans, 'pp-span', function (days) { return days === view.span; }) +
       '</div></div><div class="pp-custom" data-pp-custom-row' + (view.span === 'custom' ? '' : ' hidden') + '><span class="pp-seg-name">总时段</span>' +
@@ -224,13 +277,13 @@
       '<span class="pp-seg-status" data-pp-custom-note aria-live="polite"></span></div>' +
       '<p class="pp-seg-hint" data-pp-quad-hint aria-live="polite"></p>' +
       '<div class="pp-note pp-pair-key" data-pp-key><span><i class="pp-key pp-key-past"></i><span data-pp-past-text>过去位置</span></span>' +
-      '<span><i class="pp-key pp-key-5"></i>总时段内最后一次同日观测</span></div><div class="pp-pairs">' + chartCards + '</div></section>' +
+      '<span><i class="pp-key pp-key-5"></i><span data-pp-last-text>' + escape(lastPointText()) + '</span></span></div><div class="pp-pairs">' + chartCards + '</div></section>' +
       trendSection + tableSection;
 
     var trendElement = container.querySelector('[data-trend]');
     var trendChart;
     var trendBrushOn = false;   // 走势图是否处于「拖选加时间段」模式
-    var tradingTimes = null;    // base.dates（交易日，两种显示频率共用）按时间轴同一解析得到的毫秒值，首次拖选时计算
+    var tradingTimes = null;    // tradingDates（交易日，各显示频率共用）按时间轴同一解析得到的毫秒值，首次拖选时计算
     // 拖选模式下在坐标系里的一次手势：记起点与最后位置。松手后图表没给出选区（单击或移动太短，
     // ECharts 当作单击、不发 brushEnd）就提示怎么选；手机上竖向为主的手势当作想滚动页面，不加段
     var gesture = null;
@@ -264,7 +317,7 @@
         var raw = field[0] === RAW_PRICE;
         var values = raw ? data.metrics.price.values : data.metrics[field[0]]['p' + windowYears];
         var points = values.flatMap(function (value, i) { return value == null ? [] : [[data.dates[i], value]]; });
-        var line = { name: raw ? field[1] + '（右轴）' : field[1], type: 'line', data: points, showSymbol: points.length < 40, symbolSize: 4,
+        var line = { name: raw ? label(field[0]) + '（右轴）' : label(field[0]), type: 'line', data: points, showSymbol: points.length < 40, symbolSize: 4,
           lineStyle: { color: field[2], width: raw ? 1.2 : 1 }, itemStyle: { color: field[2] } };
         if (raw) {
           line.yAxisIndex = 1;
@@ -275,8 +328,8 @@
       var missing = lines.filter(function (line) { return !line.data.length; }).map(function (line) { return line.name; });
       container.querySelector('[data-trend-note]').textContent = !lines.length ? '请选择要显示的指标。' :
         missing.length ? '当前窗口样本不足：' + missing.join('、') + '。' :
-        '曲线连接已观测分位，悬停可查看日期和分位。' + (hasRaw ? '真实收盘价为实际点位，看右轴。' : '') +
-        (peEst && selected.has('pe') ? '市盈率其余交易日按收盘价估算。' : '') + (weekly ? '按周显示，每周一个点。' : '');
+        '曲线连接已观测分位，悬停可查看日期和分位。' + (hasRaw ? label(RAW_PRICE) + '为实际点位，看右轴。' : '') +
+        (peEst && selected.has('pe') ? '市盈率其余交易日按收盘价估算。' : '') + (freq !== 'day' ? '按' + unitWord[freq] + '显示，每' + unitWord[freq] + '一个点（期内平均）。' : '');
       trendElement.hidden = lines.length === missing.length;
       if (trendElement.hidden) return;
       var yAxes = [percentAxis('')];
@@ -297,7 +350,10 @@
         animation: false, grid: { left: 48, right: hasRaw ? 60 : 20, top: 26, bottom: 44 },
         // 提示框表头取坐标轴指示器的标签：只显示日期（放大后 ECharts 默认会带上 00:00:00）
         xAxis: { type: 'time', axisLabel: { hideOverlap: true },
-          axisPointer: { label: { formatter: function (p) { return root.echarts.time.format(p.value, '{yyyy}-{MM}-{dd}', false); } } } },
+          axisPointer: { label: { formatter: function (p) {
+            var d = root.echarts.time.format(p.value, '{yyyy}-{MM}-{dd}', false);
+            return freq !== 'day' && periodStart[d] ? pointDateText([0, 0, d, 0, 0, periodStart[d]]) : d;
+          } } } },
         yAxis: yAxes,
         tooltip: { trigger: 'axis', confine: true, valueFormatter: function (value) { return pct(value); } },
         dataZoom: [Object.assign({ type: 'inside', zoomOnMouseWheel: 'ctrl', moveOnMouseWheel: false, preventDefaultMouseMove: false }, trendPanOption()),
@@ -354,10 +410,10 @@
       if (g && isVertical(g)) { tip.textContent = VERTICAL_HINT; return; }
       setTrendBrush(false);
       // 与时间轴同一解析（YYYY-MM-DD 按本地零点），避免时区差一天
-      if (!tradingTimes) tradingTimes = base.dates.map(function (d) { return +root.echarts.time.parse(d); });
+      if (!tradingTimes) tradingTimes = tradingDates.map(function (d) { return +root.echarts.time.parse(d); });
       var hit = M.indexRange(tradingTimes, range[0], range[1]);
       if (!hit) { tip.textContent = '选区内没有交易日'; return; }
-      addSegmentKeepingPlace(base.dates[hit.from], base.dates[hit.to], trendElement, tip);
+      addSegmentKeepingPlace(tradingDates[hit.from], tradingDates[hit.to], trendElement, tip);
     }
 
     var pairCharts = [];
@@ -449,7 +505,7 @@
       return result;
     }
     function addSegmentAt(date, i) {
-      var win = M.tradingWindow(base.dates, date, 15);
+      var win = M.tradingWindow(tradingDates, date, 15);
       if (!win) return;
       var plot = container.querySelector('[data-pair="' + i + '"]');
       var result = addSegmentKeepingPlace(win.from, win.to, plot, container.querySelector('[data-pp-quad-hint]'));
@@ -470,10 +526,18 @@
         el.className = statusClass(st);
       });
     }
-    function segsAt(date) {
-      var hit = [];
+    // 时间段落在象限总时段内的部分（总时段两端为空表示不限）；没有交集返回 null
+    function segInRange(seg, range) {
+      var from = range.from && range.from > seg.from ? range.from : seg.from;
+      var to = range.to && range.to < seg.to ? range.to : seg.to;
+      return from <= to ? { from: from, to: to } : null;
+    }
+    // 象限点所在的时间段：同象限高亮，按周/按月的点该期与「段 ∩ 总时段」有交集即算
+    function segsAt(value) {
+      var hit = [], range = currentRange();
       view.segments.forEach(function (seg) {
-        if (M.segmentStatus(seg) === 'ok' && date >= seg.from && date <= seg.to) hit.push('时间段' + (seg.c + 1));
+        var w = M.segmentStatus(seg) === 'ok' && segInRange(seg, range);
+        if (w && M.overlapPoints([value], w.from, w.to).length) hit.push('时间段' + (seg.c + 1));
       });
       return hit;
     }
@@ -486,7 +550,8 @@
       var perQuad = data.quadrants.map(function (q) {
         var points = reversed ? [] : M.clipPoints(q.points, range.from, range.to);
         var segPoints = okSegs.map(function (k) {
-          var inSeg = M.clipPoints(points, view.segments[k].from, view.segments[k].to);
+          var w = segInRange(view.segments[k], range);
+          var inSeg = w ? M.overlapPoints(points, w.from, w.to) : [];
           segCounts[k] += inSeg.length;
           return inSeg;
         });
@@ -502,8 +567,8 @@
         var readout = container.querySelector('[data-read="' + i + '"]');
         var points = perQuad[i].points, segPoints = perQuad[i].segPoints;
         var current = points[points.length - 1];
-        readout.textContent = current ? current[2] + ' · ' + names[q.xKey] + ' ' + pct(current[0]) + ' · ' + names[q.yKey] + ' ' + pct(current[1]) :
-          reversed ? '总时段起日晚于止日，未绘制。' : '这段时间内没有两项指标均满足分位条件的同日观测。';
+        readout.textContent = current ? pointDateText(current) + ' · ' + label(q.xKey) + ' ' + pct(current[0]) + ' · ' + label(q.yKey) + ' ' + pct(current[1]) :
+          reversed ? '总时段起日晚于止日，未绘制。' : '这段时间内没有两项指标均满足分位条件的' + (freq === 'day' ? '同日观测。' : '同期数据。');
         plot.hidden = !current;
         zoomButtons(i).forEach(function (btn) { btn.hidden = !current; });   // 图隐藏时不留无用的「框选」「还原」
         if (!current) return;
@@ -532,19 +597,19 @@
         series.push({ name: '最新位置', type: 'scatter', data: [current], encode: { x: 0, y: 1 }, symbolSize: 11,
           itemStyle: { color: '#996016', borderColor: '#fff', borderWidth: 1.5 }, z: 6 });
         var z = zoomState[i];
-        var yAxis = percentAxis(names[q.yKey] + '分位', true, z && z.y);
+        var yAxis = percentAxis(label(q.yKey) + '分位', true, z && z.y);
         yAxis.nameGap = 48;   // 放大后纵轴标签带 1 位小数（如 72.0%）更宽，轴名再让出一些才不压字
         var graph = {
           animation: false, grid: { left: 80, right: 29, top: 16, bottom: 63 },
-          xAxis: percentAxis(names[q.xKey] + '分位', true, z && z.x), yAxis: yAxis,
+          xAxis: percentAxis(label(q.xKey) + '分位', true, z && z.x), yAxis: yAxis,
           tooltip: { trigger: 'item', confine: true, formatter: function (p) {
             var value = p.value;
-            var hit = segsAt(value[2]);
+            var hit = segsAt(value);
             var seq = p.seriesType === 'scatter' && /^时间段\d+$/.test(p.seriesName) ? ' · 序号 ' + p.dataIndex : '';
-            return '<b>' + escape(p.seriesName + seq) + '</b><br>' + escape(value[2]) +
+            return '<b>' + escape(p.seriesName + seq) + '</b><br>' + escape(pointDateText(value)) +
               (hit.length ? '<br>所在时间段：' + escape(hit.join('、')) : '') + '<br>' +
-              escape(names[q.xKey] + ' ' + rawText(q.xKey, value[3], value[2]) + ' · 分位 ' + pct(value[0])) +
-              '<br>' + escape(names[q.yKey] + ' ' + rawText(q.yKey, value[4], value[2]) + ' · 分位 ' + pct(value[1])) +
+              escape(label(q.xKey) + ' ' + rawText(q.xKey, value[3], value[2]) + ' · 分位 ' + pct(value[0])) +
+              '<br>' + escape(label(q.yKey) + ' ' + rawText(q.yKey, value[4], value[2]) + ' · 分位 ' + pct(value[1])) +
               (view.segments.length >= M.MAX_SEGMENTS ? '<br>已满 6 个时间段，删除一个后可点击加入' : '<br>点击：加入前后15个交易日为时间段');
           } },
           dataZoom: zoomOption(i),
@@ -581,12 +646,13 @@
       }
       var fb = event.target.closest('button[data-pp-freq]');
       if (fb) {
-        if ((fb.dataset.ppFreq === 'week') === weekly) return;
+        if (fb.dataset.ppFreq === freq) return;
         view.freq = fb.dataset.ppFreq;
         save(); applyFreq();
         fb.parentNode.querySelectorAll('button[data-pp-freq]').forEach(function (b) { b.setAttribute('aria-pressed', String(b === fb)); });
         container.querySelector('[data-pp-freq-note]').textContent = freqNote();
         container.querySelector('[data-pp-quad-mode]').textContent = quadModeText();
+        updateLabels();
         clearHints();
         redrawSegmentViews();
         return;

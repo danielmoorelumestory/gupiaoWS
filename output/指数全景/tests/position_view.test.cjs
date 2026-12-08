@@ -23,6 +23,29 @@ test('clipPoints 闭区间与不限', () => {
   assert.deepEqual(M.clipPoints(pts, '2030-01-01', null), []);
 });
 
+test('clipPoints 按点的日期 point[2] 裁剪，按周/按月的点也一样（总时段不带进止日之后的数据）', () => {
+  const pts = [[1, 1, '2024-01-31', 0, 0, '2024-01-02'], [2, 2, '2024-02-29', 0, 0, '2024-02-01']];
+  assert.deepEqual(M.clipPoints(pts, '2024-01-02', '2024-01-10'), []);
+  assert.deepEqual(M.clipPoints(pts, '2024-01-15', '2024-02-10').map((p) => p[2]), ['2024-01-31']);
+  // 第 7 项（期内最后一个有观测的日子）晚于点的日期时，止日按它判断
+  const wk = [[1, 1, '2024-06-07', 0, 0, '2024-06-03', '2024-06-08']];
+  assert.deepEqual(M.clipPoints(wk, null, '2024-06-07'), []);
+  assert.equal(M.clipPoints(wk, null, '2024-06-08').length, 1);
+  assert.equal(M.clipPoints(wk, '2024-06-07', null).length, 1);
+});
+
+test('overlapPoints：按周/按月的点该期 [起, 止] 与区间有交集即算在内；按天的点同 clipPoints', () => {
+  // 点 [x, y, 止, xRaw, yRaw, 起]
+  const pts = [[1, 1, '2024-01-31', 0, 0, '2024-01-02'], [2, 2, '2024-02-29', 0, 0, '2024-02-01'], [3, 3, '2024-03-29', 0, 0, '2024-03-01']];
+  const dates = (arr) => arr.map((p) => p[2]);
+  assert.deepEqual(dates(M.overlapPoints(pts, '2024-02-10', '2024-02-20')), ['2024-02-29']);
+  assert.deepEqual(dates(M.overlapPoints(pts, '2024-01-31', '2024-02-01')), ['2024-01-31', '2024-02-29']);
+  assert.deepEqual(dates(M.overlapPoints(pts, '2024-03-30', null)), []);
+  assert.deepEqual(dates(M.overlapPoints(pts, null, '2024-01-01')), []);
+  const day = [[1, 1, '2024-06-01', 0, 0], [2, 2, '2024-06-03', 0, 0]];
+  assert.deepEqual(M.overlapPoints(day, '2024-06-02', '2024-06-03'), M.clipPoints(day, '2024-06-02', '2024-06-03'));
+});
+
 test('segmentStatus', () => {
   assert.equal(M.segmentStatus({ from: '2024-01-01', to: '2024-02-01' }), 'ok');
   assert.equal(M.segmentStatus({ from: '2024-02-01', to: '2024-01-01' }), 'reversed');
@@ -33,7 +56,8 @@ test('segmentStatus', () => {
 test('normalizeView', () => {
   const def = { span: 1096, custom: { from: '', to: '' }, segments: [], freq: 'day' };
   assert.equal(M.normalizeView({ freq: 'week' }).freq, 'week');
-  assert.equal(M.normalizeView({ freq: 'month' }).freq, 'day');
+  assert.equal(M.normalizeView({ freq: 'month' }).freq, 'month');
+  assert.equal(M.normalizeView({ freq: 'year' }).freq, 'day');
   assert.deepEqual(M.normalizeView(null), def);
   assert.deepEqual(M.normalizeView('x'), def);
   assert.deepEqual(M.normalizeView({ span: 7 }), def);
@@ -99,6 +123,19 @@ test('segmentStat', () => {
   assert.equal(M.segmentStat(dates, pcts, '2024-01-05', '2024-01-03'), null);
   assert.equal(M.segmentStat(dates, pcts, '', '2024-01-05'), null);
   assert.equal(M.segmentStat([], [], '2024-01-01', '2024-12-31'), null);
+});
+
+test('segmentStat 按周/按月：给 starts 时该期与段有交集即计入', () => {
+  const dates = ['2024-01-31', '2024-02-29', '2024-03-29'];
+  const starts = ['2024-01-02', '2024-02-01', '2024-03-01'];
+  const pcts = [10, 20, 30];
+  assert.deepEqual(M.segmentStat(dates, pcts, '2024-02-10', '2024-02-20', starts), { end: 20, endDate: '2024-02-29', min: 20, max: 20 });
+  assert.deepEqual(M.segmentStat(dates, pcts, '2024-01-15', '2024-03-01', starts), { end: 30, endDate: '2024-03-29', min: 10, max: 30 });
+  assert.equal(M.segmentStat(dates, pcts, '2024-02-10', '2024-02-20'), null);   // 不给 starts 按日期本身
+  // 给 ends（期内最后一个有观测的日子，可晚于点的日期，如周六的 PE 实测）：只选到该日也计入这一期
+  const wd = ['2024-12-06', '2024-12-13'], ws = ['2024-12-02', '2024-12-09'], we = ['2024-12-07', '2024-12-13'];
+  assert.deepEqual(M.segmentStat(wd, [40, 50], '2024-12-07', '2024-12-07', ws, we), { end: 40, endDate: '2024-12-06', min: 40, max: 40 });
+  assert.equal(M.segmentStat(wd, [40, 50], '2024-12-07', '2024-12-07', ws), null);
 });
 
 test('segmentStat 跳过 NaN 与 Infinity', () => {
